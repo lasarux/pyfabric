@@ -43,22 +43,53 @@ Measured on **Apple Silicon (`arm64-apple-darwin`)** against **CPython 3.15.2** 
 | **DSP MAC Loop 10M** *(volatile sink)* | **11.18 ms** | 1,814.69 ms | **152.0× faster** | 35.20 ms | 5.12 ms | 5.12 ms | 5.12 ms | **2.19×** |
 | **Arto Inkala 2012 Sudoku** *(Knuth DLX)* | **893 µs** | 11.78 ms | **13.2× faster** | — | — | 568 µs | — | **1.57×** |
 
-### Compile Latency & End-to-End Time (Compile + Run)
-- **PyFabric compiles in 34–60 µs** — **1,575×–2,344× faster than `clang -O3`** (80–105 ms) and **7,200×–17,000× faster than `clang++ -O3`** (430–680 ms).
-- **End-to-end (Compile + Execute)**: PyFabric beats `clang -O3` on **all benchmarks** (e.g., Mandelbrot: **1.99 ms** total vs. **107.0 ms**; Prime Sieve 1M: **4.41 ms** vs. **91.2 ms**; Arto Inkala DLX: **1.53 ms** vs. **177.7 ms**).
+### Compile Latency, End-to-End Time & The ~200 ms Break-Even Rule
+- **PyFabric compiles in 12–60 µs** — **1,575×–2,344× faster than `clang -O3`** (80–105 ms) and **7,200×–17,000× faster than `clang++ -O3`** (430–680 ms).
+- **End-to-end break-even vs. `clang -O3`**: $0.04\text{ ms} + 1.4\,T < 80\text{ ms} + T \implies T < \sim200\text{ ms}$. For any interactive, one-shot, or per-input numeric kernel under ~200 ms, PyFabric finishes **compile + run** faster than `clang -O3` (e.g., Mandelbrot: **1.99 ms** total vs. **107.0 ms**; Prime Sieve 1M: **4.41 ms** vs. **91.2 ms**; Arto Inkala DLX: **1.53 ms** vs. **177.7 ms**).
 
 ---
 
-## Quick Start
+## Three Ways to Use PyFabric
 
-Requires **macOS Apple Silicon (ARM64)** or **Linux AArch64** with `as` and `ld`/`cc`.
+### 1. Embeddable 87 KB Micro-JIT (`libpyfabric` + `@pyfabric.jit` + Zero-Copy NumPy / C ABI)
+Compile Python numeric kernels directly into live ARM64 `MAP_JIT` memory **in-process in ~15–50 µs** — zero C compiler, zero LLVM, zero disk I/O, and zero-copy access to NumPy / C pointers (`: ptr` for `int64_t*`, `: fptr` for `double*`):
+
+```python
+import numpy as np
+import pyfabric
+
+@pyfabric.jit
+def saxpy_sum(alpha: float, x: pyfabric.fptr, y: pyfabric.fptr, n: int) -> float:
+    total = 0.0
+    for i in range(n):
+        v = alpha * x[i] + y[i]
+        y[i] = v
+        total = total + v
+    return total
+
+x = np.linspace(0.0, 10.0, 100_000, dtype=np.float64)
+y = np.ones(100_000, dtype=np.float64)
+print(saxpy_sum(2.5, x, y, len(x)))  # compiles in ~15 us, runs hardware fmadd directly on NumPy memory!
+```
+
+Also callable directly from C/C++/Rust via [`include/pyfabric.h`](include/pyfabric.h) (`-lpyfabric`).
+
+### 2. Synthesizable Verilog-2001 FPGA HLS Backend (`--verilog`)
+Lower the exact same FPGA Circuit Netlist (`MUX`, `DSP_MADD`, `FFLOP`, `OP_CORE_TAIL`) into a **Verilator-clean 2-process FSMD Verilog-2001** hardware module (`always @(*)` combinational LUT/DSP/MUX fabric + `always @(posedge clk)` Flip-Flop bank):
 
 ```sh
-# 1. Assemble & link PyFabric (~150 KB standalone binary)
+./pyfabric --verilog -o accel.v tests/programs/03_dsp_fusion.py
+verilator --lint-only --top-module poly_mac accel.v
+```
+
+### 3. Standalone CLI, `--bounds-check`, & Bare-Metal ARM64 EL1 Kernel (`--bare-metal`)
+```sh
+# 1. Assemble & link both `pyfabric` (84 KB stripped) and `libpyfabric.dylib`/`.so` (87 KB stripped)
 make
 
-# 2. Run inline Python directly on bare-metal ARM64
+# 2. Run inline Python directly on bare-metal ARM64 (add --bounds-check for safe BRAM indexing)
 ./pyfabric -e "print(abs(-42), min(7, 3), sqrt(81.0), 10 * 5 + 2)"
+./pyfabric --bounds-check tests/programs/06_bram_arrays.py
 
 # 3. Inspect the synthesized FPGA circuit netlist, ARM64 bitstream, & telemetry
 ./pyfabric --netlist --stats tests/programs/03_dsp_fusion.py
@@ -73,7 +104,7 @@ make
 ./pyfabric --bare-metal --stats -o examples/pyos.bin examples/pyos.py
 qemu-system-aarch64 -M virt -cpu cortex-a72 -m 128M -nographic -kernel examples/pyos.bin
 
-# 6. Verify all differential tests against CPython & run benchmarks
+# 6. Verify all differential, libpyfabric/NumPy/C, Verilator RTL & bounds-check tests
 make test
 make bench
 python3 bench/benchmark_vs_c.py
@@ -99,7 +130,7 @@ python3 bench/benchmark_vs_c.py
 ## Supported Language Subset ("Synthesizable Python")
 
 **Supported:**
-- **Types**: 64-bit signed integers (`int`), IEEE-754 double-precision `float` (`f64` with `: float` / `-> float` annotations and automatic `int`→`float` promotion), booleans (`True`/`False`), hex/bin literals (`0x..`, `0b..`, `1_000_000`), and string literals in `print()` / file paths.
+- **Types**: 64-bit signed integers (`int`), IEEE-754 double-precision `float` (`f64` with `: float` / `-> float` annotations and automatic `int`→`float` promotion), raw external C/NumPy pointers (`: ptr` for `int64_t*`, `: fptr` for `double*`), booleans (`True`/`False`), hex/bin literals (`0x..`, `0b..`, `1_000_000`), and string literals in `print()` / file paths.
 - **Operators**: `+`, `-`, `*`, `/` (true float div), `//` & `%` (exact branchless Python floor div/mod), `&`, `|`, `^`, `~`, `<<`, `>>`, comparisons (including chained `0 <= x < 10`), short-circuit `and`/`or`, `not`, and all augmented assignments (`+=`, `-=`, etc.).
 - **Control Flow**: `if`/`elif`/`else` (automatic branchless `MUX` for pure assignments), ternary `a if c else b`, `while`, `for i in range(...)` (1/2/3 args, negative & dynamic steps), `break`, `continue`, `pass`.
 - **Functions & State**: `def` IP Cores (up to 8 args, forward & mutual recursion, automatic O(1) tail-call optimization), module-level global Flip-Flops (implicit read + `global x` write).
@@ -110,7 +141,8 @@ python3 bench/benchmark_vs_c.py
 **Intentionally Out of Scope (Not CPython):**
 - Arbitrary-precision BigInts (integers wrap at signed 64-bit)
 - Dynamic strings/dicts/sets/tuples, `.append()`/slicing, classes, closures, `try`/`except`, and `import` stdlib
-- Runtime array bounds checks (out-of-bounds `arr[i]` behaves like C — see [docs/risks.md](docs/risks.md))
+- Runtime array bounds checks are opt-in via `--bounds-check` (off by default for C-like speed; catches out-of-bounds reads/writes with `IndexError` when enabled — see [docs/risks.md](docs/risks.md))
+- Unsupported Python keywords (`import`, `from`, `class`, `try`, `except`, `with`, `lambda`, `yield`, `raise`, `assert`, `del`, `async`, `await`) are rejected immediately with line-numbered errors
 
 ---
 
@@ -125,10 +157,14 @@ src/
 ├── lexer.s        # Indentation-aware Python scanner (int/float/str/ops + line numbers)
 ├── synth.s        # Recursive-descent parser -> FPGA HLS Netlist (MUX/FFLOP/Globals/BRAM)
 ├── opt.s          # Constant prop, pow2 SR, Int & FP DSP FMA fusion, dead-wire pruning
-├── pnr.s          # Place & Route linear-scan register pinning (x19..x28, x9..x15)
-└── bitstream.s    # Direct 32-bit ARM64 machine-code encoder & branch fixup patcher
+├── pnr.s          # Place & Route linear-scan register pinning & Flip-Flop coalescing
+├── bitstream.s    # Direct 32-bit ARM64 machine-code encoder, --bounds-check & fixup patcher
+├── verilog.s      # Synthesizable 2-process FSMD Verilog-2001 HLS RTL backend (--verilog)
+└── api.s          # Embeddable C-ABI library interface for libpyfabric.dylib / .so
+include/pyfabric.h # C / C++ / Rust header for linking libpyfabric
+pyfabric.py        # @pyfabric.jit decorator + zero-copy NumPy pointer wrapper
 examples/          # Bare-metal PyOS kernel, 3D raytracer, DLX & MRV Sudoku solvers
-tests/             # 11-test differential correctness suite against CPython
+tests/             # Differential CPython, libpyfabric/NumPy/C, Verilator RTL & safety tests
 bench/             # Reproducible benchmarks vs. CPython, clang (-O0/-O2/-O3), clang++ (-O3)
 docs/              # Deep-dive documentation & rendered 3D raytracer preview
 ```

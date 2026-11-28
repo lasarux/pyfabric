@@ -107,8 +107,28 @@ _main:
     ADRP_ADDR x2, _str_opt_bm
     mov x3, #12
     bl  _rt_streq
-    cbz x0, .Larg_chk_o
+    cbz x0, .Larg_chk_verilog
     orr x21, x21, #CLI_BARE_METAL
+    b   .Larg_next
+
+.Larg_chk_verilog:
+    mov x0, x24
+    mov x1, x25
+    ADRP_ADDR x2, _str_opt_verilog
+    mov x3, #9
+    bl  _rt_streq
+    cbz x0, .Larg_chk_bounds
+    orr x21, x21, #CLI_VERILOG
+    b   .Larg_next
+
+.Larg_chk_bounds:
+    mov x0, x24
+    mov x1, x25
+    ADRP_ADDR x2, _str_opt_bounds
+    mov x3, #14
+    bl  _rt_streq
+    cbz x0, .Larg_chk_o
+    orr x21, x21, #CLI_BOUNDS_CHECK
     b   .Larg_next
 
 .Larg_chk_o:
@@ -124,7 +144,6 @@ _main:
     ldr x0, [x20, x23, lsl #3]
     ADRP_ADDR x1, _g_out_path
     str x0, [x1]
-    orr x21, x21, #CLI_BARE_METAL
     b   .Larg_next
 
 .Larg_chk_e_real:
@@ -150,6 +169,14 @@ _main:
 
 .Larg_done:
     cbz x22, .Lusage
+    // If -o <path> was given without --verilog, default to --bare-metal (preserves backward compat)
+    tst x21, #CLI_VERILOG
+    b.ne .Larg_save_flags
+    ADRP_ADDR x0, _g_out_path
+    ldr x0, [x0]
+    cbz x0, .Larg_save_flags
+    orr x21, x21, #CLI_BARE_METAL
+.Larg_save_flags:
     ADRP_ADDR x0, _g_cli_flags
     str x21, [x0]
 
@@ -224,8 +251,45 @@ _main:
     bl  .Ldump_netlist
 .Lchk_disasm:
     tst x21, #CLI_DUMP_DISASM
-    b.eq .Lchk_bare_metal
+    b.eq .Lchk_verilog
     bl  .Ldump_disasm
+
+    // If --verilog: emit synthesizable Verilog-2001 RTL to stdout or -o <file.v> & exit!
+.Lchk_verilog:
+    tst x21, #CLI_VERILOG
+    b.eq .Lchk_bare_metal
+    ADRP_ADDR x0, _g_out_path
+    ldr x0, [x0]
+    cbz x0, .Lv_to_stdout
+.ifdef __LINUX__
+    mov x1, #O_WRONLY_CREAT_TR
+    mov x2, #0x1A4
+    bl  _open
+.else
+    sub sp, sp, #16
+    mov x2, #0x1A4
+    str x2, [sp, #0]
+    mov x1, #O_WRONLY_CREAT_TR
+    bl  _open
+    add sp, sp, #16
+.endif
+    cmp x0, #0
+    b.lt .Lerr_open
+    mov x26, x0
+    bl  _verilog_emit
+    mov x0, x26
+    bl  _close
+    b   .Lv_after
+.Lv_to_stdout:
+    mov x0, #1
+    bl  _verilog_emit
+.Lv_after:
+    tst x21, #CLI_DUMP_STATS
+    b.eq .Lexit_ok
+    mov x0, x25
+    mov x1, #0
+    bl  .Ldump_stats
+    b   .Lexit_ok
 
     // If --bare-metal / -o <kernel.bin>, write flat ARM64 kernel image & exit!
 .Lchk_bare_metal:
@@ -599,10 +663,12 @@ _str_opt_netlist: .asciz "--netlist"
 _str_opt_disasm:  .asciz "--disasm"
 _str_opt_stats:   .asciz "--stats"
 _str_opt_bm:      .asciz "--bare-metal"
+_str_opt_verilog: .asciz "--verilog"
+_str_opt_bounds:  .asciz "--bounds-check"
 _str_opt_o:       .asciz "-o"
 _str_opt_e:       .asciz "-e"
 _str_default_kbin:.asciz "kernel.bin"
-_str_usage:       .asciz "Usage: pyfabric [--netlist] [--disasm] [--stats] [--bare-metal -o kernel.bin] (<file.py> | -e <code>)\n"
+_str_usage:       .asciz "Usage: pyfabric [--netlist] [--disasm] [--stats] [--bounds-check] [--verilog [-o out.v]] [--bare-metal -o kernel.bin] (<file.py> | -e <code>)\n"
 _str_err_fabric:  .asciz "pyfabric: failed to allocate MAP_JIT fabric\n"
 _str_err_open:    .asciz "pyfabric: failed to open source file\n"
 

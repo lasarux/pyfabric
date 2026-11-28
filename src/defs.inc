@@ -16,7 +16,7 @@
 .equ MAX_LOCALS,        64          // Up to 64 Flip-Flop variables per IP Core
 .equ MAX_GLOBALS,       128         // Up to 128 Module-Level Global Flip-Flops
 .equ MAX_PINNED_FLOPS,  10          // Flip-Flops 0..9 pinned to x19..x28
-.equ JIT_BUF_SIZE,      1048576     // 1 MB MAP_JIT fabric buffer
+.equ JIT_BUF_SIZE,      4194304     // 4 MB MAP_JIT fabric slab (supports multi-kernel libpyfabric)
 .equ BRAM_ARENA_SIZE,   268435456   // 256 MB lazy-paged BRAM scratchpad arena
 .equ WIRE_NONE,         0xFFFF
 
@@ -26,6 +26,8 @@
 .equ CLI_DUMP_STATS,    4
 .equ CLI_INLINE_EXPR,   8
 .equ CLI_BARE_METAL,    16      // Emit standalone bare-metal ARM64 kernel image (-o)
+.equ CLI_VERILOG,       32      // Emit synthesizable Verilog-2001 RTL (--verilog)
+.equ CLI_BOUNDS_CHECK,  64      // Emit runtime BRAM bounds checks (--bounds-check)
 
 // --- Token Struct (16 bytes) ---
 .equ TOK_SIZE,          16
@@ -62,6 +64,7 @@
 .equ TOK_KW_TRUE,       24
 .equ TOK_KW_FALSE,      25
 .equ TOK_KW_GLOBAL,     26
+.equ TOK_KW_UNSUP,      27      // Reserved unsupported Python keyword (import, class, try, ...)
 
 // Single-char & punctuation (40..69)
 .equ TOK_LPAREN,        40
@@ -265,7 +268,9 @@
 //   +40: u32 has_calls
 //   +44: u32 param_float_mask  (bit k = 1 if param k is float)
 //   +48: u32 ret_is_float      (1 if return type is float)
-//   +52: u32 pad[3]
+//   +52: u32 param_ptr_mask    (bit k = 1 if param k is : ptr or : fptr)
+//   +56: u32 param_fptr_mask   (bit k = 1 if param k is : fptr)
+//   +60: u32 pad
 .equ CORE_SIZE,         64
 .equ CORE_OFF_NAME_PTR, 0
 .equ CORE_OFF_NAME_LEN, 8
@@ -279,6 +284,8 @@
 .equ CORE_OFF_HASCALLS, 40
 .equ CORE_OFF_PFLT_MSK, 44
 .equ CORE_OFF_RET_FLT,  48
+.equ CORE_OFF_PPTR_MSK, 52
+.equ CORE_OFF_PFPTR_MSK,56
 
 // --- OS-Specific Syscall / mmap / open Constants & Section Macros ---
 .equ PROT_READ,         1

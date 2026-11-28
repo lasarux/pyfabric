@@ -230,6 +230,33 @@ _bm_fn_bram_alloc:
     mov  x0, x6
     ret
 
+// _bm_fn_oob_die(x0 = idx, x1 = len): Print "OOB!\n" to UART0 and power off cleanly
+.globl _bm_fn_oob_die
+_bm_fn_oob_die:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0
+    mov x0, #'O'
+    bl  _bm_fn_putc
+    mov x0, #'O'
+    bl  _bm_fn_putc
+    mov x0, #'B'
+    bl  _bm_fn_putc
+    mov x0, #':'
+    bl  _bm_fn_putc
+    mov x0, x19
+    bl  _bm_fn_print_int
+    mov x0, #'\n'
+    bl  _bm_fn_putc
+    // PSCI SYSTEM_OFF (0x84000008)
+    movz x0, #0x0008
+    movk x0, #0x8400, lsl #16
+    hvc  #0
+.Lbm_oob_halt:
+    wfi
+    b   .Lbm_oob_halt
+
 .align 4
 .globl _bm_blob_end
 _bm_blob_end:

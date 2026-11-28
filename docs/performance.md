@@ -40,6 +40,8 @@ Where PyFabric completely changes the equation is **compile latency** — compil
 
 - **PyFabric compiles 1,575×–2,344× faster than `clang -O3`** and **7,200×–17,000× faster than `clang++ -O3`**.
 - **End-to-end (Compile + Execute)**: PyFabric beats `clang -O3` on **all 5 workloads** (up to **53.8× faster** on Mandelbrot and **20.7× faster** on Prime Sieve) and beats `clang++ -O3` by **9.7× to 245×**.
+- **The ~200 ms Break-Even Criterion**: Solving $0.04\text{ ms} + 1.4\,T < 80\text{ ms} + T$ gives $T < \sim200\text{ ms}$. Whenever a numeric kernel runs in under ~200 ms of C time (interactive renders, per-input specialization, hot-reload loops, one-shot CLI compute, `@pyfabric.jit` NumPy kernels), PyFabric beats `clang -O3` end-to-end without requiring a C toolchain; for multi-second steady-state loops, write C/Rust.
+- **In-Process `libpyfabric` (`@pyfabric.jit` on NumPy)**: Compiles 100K-element zero-copy `int64` dot product in **12.5 µs** (executes in **87.3 µs**) and `float64` SAXPY (`fmadd`) in **15.2 µs** (executes in **713 µs**) directly in-process via `MAP_JIT`.
 
 ---
 
@@ -86,7 +88,8 @@ Measured via [bench/benchmark_sudoku_dlx_vs_c.py](file:///Users/lasarux/ai/proje
 | **PyOS bare-metal kernel (`examples/pyos.bin`)** | **7.1 KB** | **7.1 KB** *(boots EL1 in QEMU)* |
 | **C DLX binary (`clang -O2` / `-Os`)** | 34,368 B *(33.6 KB)* | 16,384 B |
 | **C / C++ DLX binary (`clang -O3` / `clang++ -O3`)** | 50,752 B / 50,824 B | 32,768 B |
-| **PyFabric compiler (unstripped / stripped)** | **165.2 KB / 84 KB** | **~48 KB** |
+| **PyFabric compiler CLI (unstripped / stripped)** | **182 KB / 84 KB** | **~52 KB** |
+| **Embeddable `libpyfabric.dylib` (unstripped / stripped)** | **179 KB / 87 KB** | **~52 KB** |
 | **CPython 3.15 (`libpython` alone, excl. stdlib)** | 5.6 MB *(~68× stripped PF)* | — |
 | **Apple Clang 21 (`clang` binary alone)** | 118.8 MB *(~1,450× stripped PF)* | — |
 

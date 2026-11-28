@@ -27,14 +27,20 @@ _exit:    b exit
 .endif
 
 // ----------------------------------------------------------------------------
-// _fabric_init: Allocate 1 MB JIT buffer + 256 MB BRAM arena + timer setup
+// _fabric_init: Allocate 4 MB JIT slab + 256 MB BRAM arena + timer setup
+// Idempotent: safe to call multiple times in library mode!
 // ----------------------------------------------------------------------------
 .globl _fabric_init
 _fabric_init:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 
-    // 1. Allocate 1 MB executable JIT fabric buffer
+    // Already initialized?
+    ADRP_ADDR x0, _g_jit_slab_base
+    ldr x0, [x0]
+    cbnz x0, .Linit_already
+
+    // 1. Allocate 4 MB executable JIT fabric slab
     mov x0, #0
     mov x1, #JIT_BUF_SIZE
 .ifdef __LINUX__
@@ -49,6 +55,10 @@ _fabric_init:
     bl  _mmap
     cmn x0, #1
     b.eq .Linit_fail
+    ADRP_ADDR x1, _g_jit_slab_base
+    str x0, [x1]
+    ADRP_ADDR x1, _g_jit_slab_cur
+    str x0, [x1]
     ADRP_ADDR x1, _g_jit_buf
     str x0, [x1]
 
@@ -73,6 +83,7 @@ _fabric_init:
     bl  _mach_timebase_info
 .endif
 
+.Linit_already:
     mov x0, #0
     ldp x29, x30, [sp], #16
     ret
@@ -86,7 +97,7 @@ _fabric_write_enable:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 .ifdef __LINUX__
-    ADRP_ADDR x0, _g_jit_buf
+    ADRP_ADDR x0, _g_jit_slab_base
     ldr x0, [x0]
     mov x1, #JIT_BUF_SIZE
     mov x2, #PROT_RW
@@ -103,7 +114,7 @@ _fabric_exec_enable:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
 .ifdef __LINUX__
-    ADRP_ADDR x0, _g_jit_buf
+    ADRP_ADDR x0, _g_jit_slab_base
     ldr x0, [x0]
     mov x1, #JIT_BUF_SIZE
     mov x2, #PROT_RX
@@ -710,6 +721,10 @@ _rt_print_cstr:
 _rt_die:
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    // In library mode (pf_compile), record error string and longjmp back instead of exit(1)!
+    ADRP_ADDR x9, _g_lib_mode
+    ldr x9, [x9]
+    cbnz x9, .Ldie_lib_err
     mov x1, x0
     mov x2, #0
 .Ldie_len:
@@ -723,6 +738,22 @@ _rt_die:
     mov x0, #1
     bl  _exit
 
+.Ldie_lib_err:
+    // Copy msg (x0) into _g_last_err[0..254]
+    ADRP_ADDR x1, _g_last_err
+    mov x2, #0
+.Ldle_cp:
+    cmp x2, #254
+    b.ge .Ldle_term
+    ldrb w3, [x0, x2]
+    cbz w3, .Ldle_term
+    strb w3, [x1, x2]
+    add x2, x2, #1
+    b   .Ldle_cp
+.Ldle_term:
+    strb wzr, [x1, x2]
+    b   .Llib_longjmp
+
 // _rt_die_line(x0 = msg_cstr, x1 = 1-based line number): Print "<msg> (line N)\n" to stderr & exit(1)
 .globl _rt_die_line
 _rt_die_line:
@@ -730,6 +761,9 @@ _rt_die_line:
     mov x29, sp
     stp x19, x20, [sp, #16]
     mov x19, x1                     // line num
+    ADRP_ADDR x9, _g_lib_mode
+    ldr x9, [x9]
+    cbnz x9, .Ldl_lib_err
     mov x1, x0
     mov x2, #0
 .Ldl_len:
@@ -772,6 +806,148 @@ _rt_die_line:
     mov x0, #1
     bl  _exit
 
+.Ldl_lib_err:
+    // Format "<msg> (line N)" into _g_last_err
+    ADRP_ADDR x1, _g_last_err
+    mov x2, #0
+.Ldll_cp:
+    cmp x2, #220
+    b.ge .Ldll_pfx
+    ldrb w3, [x0, x2]
+    cbz w3, .Ldll_pfx
+    strb w3, [x1, x2]
+    add x2, x2, #1
+    b   .Ldll_cp
+.Ldll_pfx:
+    ADRP_ADDR x4, _str_line_pfx
+    mov x5, #0
+.Ldll_cp2:
+    ldrb w3, [x4, x5]
+    cbz w3, .Ldll_num
+    strb w3, [x1, x2]
+    add x2, x2, #1
+    add x5, x5, #1
+    b   .Ldll_cp2
+.Ldll_num:
+    add x4, sp, #64
+    mov x5, x4
+    mov x0, x19
+    mov x7, #10
+    cbnz x0, .Ldll_dig
+    mov w3, #'0'
+    strb w3, [x5, #-1]!
+    b   .Ldll_cpn
+.Ldll_dig:
+    udiv x6, x0, x7
+    msub x3, x6, x7, x0
+    add w3, w3, #'0'
+    strb w3, [x5, #-1]!
+    mov x0, x6
+    cbnz x0, .Ldll_dig
+.Ldll_cpn:
+    cmp x5, x4
+    b.ge .Ldll_end
+    ldrb w3, [x5], #1
+    strb w3, [x1, x2]
+    add x2, x2, #1
+    b   .Ldll_cpn
+.Ldll_end:
+    mov w3, #')'
+    strb w3, [x1, x2]
+    add x2, x2, #1
+    strb wzr, [x1, x2]
+
+.Llib_longjmp:
+    // Clear _g_lib_mode, restore saved registers + sp from _g_err_jmpbuf, return -1
+    ADRP_ADDR x9, _g_lib_mode
+    str xzr, [x9]
+    ADRP_ADDR x9, _g_err_jmpbuf
+    ldp x19, x20, [x9, #0]
+    ldp x21, x22, [x9, #16]
+    ldp x23, x24, [x9, #32]
+    ldp x25, x26, [x9, #48]
+    ldp x27, x28, [x9, #64]
+    ldp x29, x30, [x9, #80]
+    ldr x10, [x9, #96]
+    mov sp, x10
+    mov x0, #-1
+    ret
+
+// _rt_oob_die(x0 = idx, x1 = len): Runtime BRAM bounds-check failure (--bounds-check)
+.globl _rt_oob_die
+_rt_oob_die:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    mov x19, x0                     // idx
+    mov x20, x1                     // len
+    ADRP_ADDR x1, _str_err_oob1
+    mov x0, #2
+    mov x2, #32                     // "pyfabric: IndexError: BRAM index " (actually measure len below)
+    mov x2, #0
+.Loob_l1:
+    ldrb w3, [x1, x2]
+    cbz w3, .Loob_w1
+    add x2, x2, #1
+    b   .Loob_l1
+.Loob_w1:
+    bl  _write
+    mov x0, x19
+    bl  .Lrt_print_int_stderr
+    ADRP_ADDR x1, _str_err_oob2
+    mov x2, #0
+.Loob_l2:
+    ldrb w3, [x1, x2]
+    cbz w3, .Loob_w2
+    add x2, x2, #1
+    b   .Loob_l2
+.Loob_w2:
+    mov x0, #2
+    bl  _write
+    mov x0, x20
+    bl  .Lrt_print_int_stderr
+    ADRP_ADDR x1, _str_err_oob3
+    mov x0, #2
+    mov x2, #2                      // ")\n"
+    bl  _write
+    mov x0, #1
+    bl  _exit
+
+.Lrt_print_int_stderr:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    add x4, sp, #48
+    mov x5, x4
+    mov x6, #0
+    cmp x0, #0
+    b.ge .Lpis_pos
+    mov x6, #1
+    neg x0, x0
+.Lpis_pos:
+    mov x7, #10
+    cbnz x0, .Lpis_loop
+    mov w2, #'0'
+    strb w2, [x5, #-1]!
+    b   .Lpis_sign
+.Lpis_loop:
+    udiv x2, x0, x7
+    msub x3, x2, x7, x0
+    add w3, w3, #'0'
+    strb w3, [x5, #-1]!
+    mov x0, x2
+    cbnz x0, .Lpis_loop
+.Lpis_sign:
+    cbz x6, .Lpis_wr
+    mov w2, #'-'
+    strb w2, [x5, #-1]!
+.Lpis_wr:
+    sub x2, x4, x5
+    mov x1, x5
+    mov x0, #2
+    bl  _write
+    ldp x29, x30, [sp], #48
+    ret
+
 .globl _rt_streq
 _rt_streq:
     cmp x1, x3
@@ -806,16 +982,29 @@ _str_fmt_float:  .asciz "%.15g"
 _str_line_pfx:   .asciz " (line "
 _str_line_sfx:   .asciz ")\n"
 _str_err_oom:    .asciz "pyfabric: BRAM arena OOM (256 MB exceeded)\n"
+_str_err_oob1:   .asciz "pyfabric: IndexError: BRAM index "
+_str_err_oob2:   .asciz " out of range [0, "
+_str_err_oob3:   .asciz ")\n"
 
 // ============================================================================
 // Global Static Buffers (Zero Heap Malloc!)
 // ============================================================================
 BSS_SEC
 .align 4
+.globl _g_jit_slab_base
+_g_jit_slab_base:   .space 8
+.globl _g_jit_slab_cur
+_g_jit_slab_cur:    .space 8
 .globl _g_jit_buf
 _g_jit_buf:         .space 8
 .globl _g_jit_len
 _g_jit_len:         .space 8
+.globl _g_lib_mode
+_g_lib_mode:        .space 8
+.globl _g_err_jmpbuf
+_g_err_jmpbuf:      .space 112
+.globl _g_last_err
+_g_last_err:        .space 256
 .globl _g_bram_base
 _g_bram_base:       .space 8
 .globl _g_bram_cur

@@ -55,6 +55,8 @@ _synth_program:
     str wzr, [x19, #CORE_OFF_NPARAMS]
     str wzr, [x19, #CORE_OFF_PFLT_MSK]
     str wzr, [x19, #CORE_OFF_RET_FLT]
+    str wzr, [x19, #CORE_OFF_PPTR_MSK]
+    str wzr, [x19, #CORE_OFF_PFPTR_MSK]
     mov x20, #1                     // core_count = 1
 
     // --- Pass A: Pre-scan top-level `def` headers (with : float / -> float annotations!) ---
@@ -97,10 +99,11 @@ _synth_program:
     ldr x8, [x7, #TOK_OFF_VAL]      // name_ptr
     ldrh w9, [x7, #TOK_OFF_LEN]     // name_len
 
-    // Count parameters & parse optional `: float` annotations inside '(' ... ')'
+    // Count parameters & parse optional `: float` / `: ptr` / `: fptr` annotations inside '(' ... ')'
     add x6, x6, #2                  // skip name and '('
     mov w10, #0                     // nparams = 0
     mov w13, #0                     // param_float_mask = 0
+    stp xzr, xzr, [sp, #-16]!       // [sp,#0]=param_ptr_mask, [sp,#8]=param_fptr_mask
 .Lps_param_loop:
     cmp x6, x22
     b.ge .Lps_param_done
@@ -110,7 +113,7 @@ _synth_program:
     b.eq .Lps_param_done
     cmp w11, #TOK_IDENT
     b.ne .Lps_param_next
-    // Check if followed by `:` `float`
+    // Check if followed by `:` <type>
     add x14, x6, #2
     cmp x14, x22
     b.ge .Lps_param_inc
@@ -126,23 +129,65 @@ _synth_program:
     cmp w11, #TOK_IDENT
     b.ne .Lps_param_skip_ann
     // Check if type == "float"
-    stp x1, x2, [sp, #-48]!
+    stp x1, x2, [sp, #-64]!
     stp x6, x8, [sp, #16]
     stp x9, x10, [sp, #32]
-    stp x13, x14, [sp, #-16]!
+    stp x13, x14, [sp, #48]
+    stp x7, xzr, [sp, #-16]!
     ldr x0, [x7, #TOK_OFF_VAL]
     ldrh w1, [x7, #TOK_OFF_LEN]
     ADRP_ADDR x2, _str_bi_float
     mov x3, #5
     bl  _rt_streq
-    ldp x13, x14, [sp], #16
+    cbnz x0, .Lps_ann_is_flt
+    // Check if type == "ptr"
+    ldr x7, [sp, #0]
+    ldr x0, [x7, #TOK_OFF_VAL]
+    ldrh w1, [x7, #TOK_OFF_LEN]
+    ADRP_ADDR x2, _str_ty_ptr
+    mov x3, #3
+    bl  _rt_streq
+    cbnz x0, .Lps_ann_is_ptr
+    // Check if type == "fptr"
+    ldr x7, [sp, #0]
+    ldr x0, [x7, #TOK_OFF_VAL]
+    ldrh w1, [x7, #TOK_OFF_LEN]
+    ADRP_ADDR x2, _str_ty_fptr
+    mov x3, #4
+    bl  _rt_streq
+    cbnz x0, .Lps_ann_is_fptr
+    mov x0, #0
+    b   .Lps_ann_rest
+.Lps_ann_is_flt:
+    mov x0, #1
+    b   .Lps_ann_rest
+.Lps_ann_is_ptr:
+    mov x0, #2
+    b   .Lps_ann_rest
+.Lps_ann_is_fptr:
+    mov x0, #3
+.Lps_ann_rest:
+    ldp x7, xzr, [sp], #16
+    ldp x13, x14, [sp, #48]
     ldp x9, x10, [sp, #32]
     ldp x6, x8, [sp, #16]
-    ldp x1, x2, [sp], #48
+    ldp x1, x2, [sp], #64
     cbz x0, .Lps_param_skip_ann
     mov w15, #1
     lsl w15, w15, w10
+    cmp x0, #1
+    b.ne .Lps_ann_set_ptr
     orr w13, w13, w15               // set bit nparams in param_float_mask
+    b   .Lps_param_skip_ann
+.Lps_ann_set_ptr:
+    ldr x11, [sp, #0]
+    orr x11, x11, x15
+    str x11, [sp, #0]               // set bit in param_ptr_mask
+    cmp x0, #3
+    b.ne .Lps_param_skip_ann
+    ldr x11, [sp, #8]
+    orr x11, x11, x15
+    str x11, [sp, #8]               // set bit in param_fptr_mask
 .Lps_param_skip_ann:
     mov x6, x14                     // advance past type ident
 .Lps_param_inc:
@@ -181,6 +226,8 @@ _synth_program:
     mov w14, w0
 
 .Lps_store_core:
+    // Pop saved (param_ptr_mask, param_fptr_mask)
+    ldp x15, x16, [sp], #16
     // Store core metadata at _g_cores[x20]
     mov x11, #CORE_SIZE
     mul x12, x20, x11
@@ -190,6 +237,8 @@ _synth_program:
     str w10, [x12, #CORE_OFF_NPARAMS]
     str w13, [x12, #CORE_OFF_PFLT_MSK]
     str w14, [x12, #CORE_OFF_RET_FLT]
+    str w15, [x12, #CORE_OFF_PPTR_MSK]
+    str w16, [x12, #CORE_OFF_PFPTR_MSK]
     add x20, x20, #1
 
 .Lps_next:
@@ -479,7 +528,7 @@ _synth_program:
     mov x0, x1
     mov x1, x2
     bl  .Llookup_or_add_local
-    // Mark float param flag from core.param_float_mask
+    // Mark float / ptr / fptr param flags from core metadata
     mov x1, #CORE_SIZE
     mul x1, x19, x1
     ADRP_ADDR x2, _g_cores
@@ -488,6 +537,16 @@ _synth_program:
     lsr w3, w3, w20
     and w3, w3, #1
     ADRP_ADDR x4, _s_var_float
+    strb w3, [x4, x0]
+    ldr w3, [x2, #CORE_OFF_PPTR_MSK]
+    lsr w3, w3, w20
+    and w3, w3, #1
+    ADRP_ADDR x4, _s_var_is_ptr
+    strb w3, [x4, x0]
+    ldr w3, [x2, #CORE_OFF_PFPTR_MSK]
+    lsr w3, w3, w20
+    and w3, w3, #1
+    ADRP_ADDR x4, _s_var_elem_flt
     strb w3, [x4, x0]
     add x20, x20, #1
     // Skip optional `: type` annotation
@@ -611,6 +670,7 @@ _synth_program:
     ADRP_ADDR x5, _s_pinned_nonneg
     ADRP_ADDR x8, _s_var_float
     ADRP_ADDR x9, _s_var_elem_flt
+    ADRP_ADDR x10, _s_var_is_ptr
     mov x6, #0
     mov w7, #WIRE_NONE
 .Lbc_clr:
@@ -621,6 +681,7 @@ _synth_program:
     strb wzr, [x5, x6]
     strb wzr, [x8, x6]
     strb wzr, [x9, x6]
+    strb wzr, [x10, x6]
     add x6, x6, #1
     cmp x6, #MAX_LOCALS
     b.lt .Lbc_clr
@@ -933,6 +994,10 @@ _synth_program:
 .Lri_emit_local:
     mov x22, x0
     bl  .Lread_var
+    ADRP_ADDR x2, _s_var_is_ptr
+    ldrb w3, [x2, x22]
+    ADRP_ADDR x2, _s_last_id_ptr
+    str x3, [x2]
     ADRP_ADDR x2, _s_var_elem_flt
     ldrb w1, [x2, x22]
     b   .Lri_ret
@@ -941,6 +1006,8 @@ _synth_program:
     mov x0, x22
 .Lri_emit_glob:
     mov x22, x0                     // gslot
+    ADRP_ADDR x2, _s_last_id_ptr
+    str xzr, [x2]
     mov x1, #FLAG_LIVE              // keep global reads ordered wrt global writes/calls
     ADRP_ADDR x2, _s_glob_float
     ldrb w3, [x2, x22]
@@ -1464,7 +1531,9 @@ _synth_program:
     ldr x0, [x1, #TOK_OFF_VAL]
     ldrh w1, [x1, #TOK_OFF_LEN]
     bl  .Lread_ident                // w0 = arr wire, w1 = elem_is_float
-    stp x1, xzr, [sp, #-16]!        // save elem_is_float
+    ADRP_ADDR x2, _s_last_id_ptr
+    ldr x2, [x2]                    // x2 = is_raw_ptr
+    stp x1, x2, [sp, #-16]!         // save (elem_is_float, is_raw_ptr)
     mov x20, x0                     // x20 = arr wire!
     mov x0, #TOK_LBRACK
     bl  .Lexpect
@@ -1487,19 +1556,24 @@ _synth_program:
 .Lst_arr_store:
     bl  .Ladvance                   // consume '='
     bl  .Lparse_expr                // val wire in w0
-    ldp x1, xzr, [sp], #16          // elem_is_float
+    ldp x1, x9, [sp], #16           // x1 = elem_is_float, x9 = is_raw_ptr
     cbz x1, .Lst_arr_st_go
+    stp x9, xzr, [sp, #-16]!
     bl  .Lpromote_to_float
+    ldp x9, xzr, [sp], #16
 .Lst_arr_st_go:
     mov w5, w0                      // in2 = val
     mov w3, w20                     // in0 = arr
     mov w4, w19                     // in1 = idx
-    // Check FLAG_NONNEG on idx
+    // Check FLAG_NONNEG on idx (or raw ptr -> aux = 3)
     ADRP_ADDR x7, _g_nodes
     add x7, x7, w19, uxtw #4
     ldrb w8, [x7, #NODE_OFF_FLAGS]
     tst w8, #FLAG_NONNEG
-    cset w2, ne                     // aux = 1 if nonneg fast path
+    cset w2, ne                     // aux bit0 = nonneg fast path
+    cbz x9, .Lst_arr_st_emit
+    mov w2, #3                      // raw external C/NumPy ptr: direct access, no [-8] header
+.Lst_arr_st_emit:
     mov x0, #OP_BRAM_ST
     mov x1, #FLAG_LIVE
     mov x6, #0
@@ -1520,6 +1594,10 @@ _synth_program:
     ldrb w8, [x7, #NODE_OFF_FLAGS]
     tst w8, #FLAG_NONNEG
     cset w2, ne
+    ldr x10, [sp, #24]              // saved is_raw_ptr
+    cbz x10, .Lst_aas_ld_aux
+    mov w2, #3
+.Lst_aas_ld_aux:
     mov w3, w20                     // in0 = arr
     mov w4, w19                     // in1 = idx
     mov x0, #OP_BRAM_LD
@@ -1542,6 +1620,10 @@ _synth_program:
     ldrb w8, [x7, #NODE_OFF_FLAGS]
     tst w8, #FLAG_NONNEG
     cset w2, ne
+    ldr x10, [sp, #24]              // saved is_raw_ptr
+    cbz x10, .Lst_aas_st_emit
+    mov w2, #3
+.Lst_aas_st_emit:
     mov x0, #OP_BRAM_ST
     mov x1, #FLAG_LIVE
     mov x6, #0
@@ -3636,10 +3718,14 @@ _synth_program:
     stp x21, x22, [sp, #32]
     ADRP_ADDR x0, _s_last_id_eflt
     str xzr, [x0]
+    ADRP_ADDR x0, _s_last_id_ptr
+    str xzr, [x0]
     bl  .Lparse_primary
     mov w19, w0
     ADRP_ADDR x0, _s_last_id_eflt
     ldr x21, [x0]                   // 1 if array elements are float
+    ADRP_ADDR x0, _s_last_id_ptr
+    ldr x22, [x0]                   // 1 if raw external C/NumPy pointer
 .Lpp_loop:
     bl  .Lpeek_kind
     cmp w0, #TOK_LBRACK
@@ -3649,12 +3735,15 @@ _synth_program:
     mov w20, w0                     // idx wire
     mov x0, #TOK_RBRACK
     bl  .Lexpect
-    // Check FLAG_NONNEG on idx
+    // Check FLAG_NONNEG on idx (or raw ptr -> aux = 3)
     ADRP_ADDR x1, _g_nodes
     add x1, x1, w20, uxtw #4
     ldrb w2, [x1, #NODE_OFF_FLAGS]
     tst w2, #FLAG_NONNEG
     cset w2, ne                     // aux = 1 -> 1-insn BRAM read!
+    cbz x22, .Lpp_mk_ld
+    mov w2, #3                      // raw C/NumPy ptr: direct access, no [-8] header
+.Lpp_mk_ld:
     mov x0, #OP_BRAM_LD
     mov x1, #FLAG_LIVE              // keep loads ordered wrt stores
     cbz x21, .Lpp_emit_ld
@@ -3667,6 +3756,7 @@ _synth_program:
     bl  .Lemit_node
     mov w19, w0
     mov x21, #0
+    mov x22, #0
     b   .Lpp_loop
 .Lpp_done:
     mov w0, w19
@@ -4614,6 +4704,8 @@ _str_bi_max:        .asciz "max"
 _str_bi_int:        .asciz "int"
 _str_bi_bool:       .asciz "bool"
 _str_bi_float:      .asciz "float"
+_str_ty_ptr:        .asciz "ptr"
+_str_ty_fptr:       .asciz "fptr"
 _str_bi_sqrt:       .asciz "sqrt"
 _str_bi_putchar:    .asciz "put_char"
 _str_bi_wbytes:     .asciz "write_bytes"
@@ -4653,6 +4745,7 @@ _s_num_globals:     .space 8
 _s_loop_depth:      .space 8
 _s_last_arr_flt:    .space 8
 _s_last_id_eflt:    .space 8
+_s_last_id_ptr:     .space 8
 _s_local_ptrs:      .space (MAX_LOCALS * 8)
 _s_local_lens:      .space (MAX_LOCALS * 8)
 _s_var_wire:        .space (MAX_LOCALS * 2)
@@ -4661,6 +4754,7 @@ _s_var_bool:        .space MAX_LOCALS
 _s_var_nonneg:      .space MAX_LOCALS
 _s_var_float:       .space MAX_LOCALS
 _s_var_elem_flt:    .space MAX_LOCALS
+_s_var_is_ptr:      .space MAX_LOCALS
 _s_pinned_nonneg:   .space MAX_LOCALS
 _s_glob_ptrs:       .space (MAX_GLOBALS * 8)
 _s_glob_lens:       .space (MAX_GLOBALS * 8)

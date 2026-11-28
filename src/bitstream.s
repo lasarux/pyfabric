@@ -37,9 +37,13 @@ _bitstream_emit:
     ADRP_ADDR x1, _bs_fix_cnt
     str xzr, [x1]
 
-    // Check bare-metal mode: copy _bm_blob_start.._bm_blob_end at offset 0!
+    // Cache bare-metal and bounds-check flags
     ADRP_ADDR x0, _g_cli_flags
     ldr x0, [x0]
+    tst x0, #CLI_BOUNDS_CHECK
+    cset x1, ne
+    ADRP_ADDR x2, _bs_bounds_chk
+    str x1, [x2]
     tst x0, #CLI_BARE_METAL
     cset x1, ne
     ADRP_ADDR x2, _bs_is_bm
@@ -1293,7 +1297,10 @@ _bitstream_emit:
     mov w22, w0
 
     ldrb w2, [x19, #NODE_OFF_AUX]
-    cbnz w2, .Ln_bram_ld_fast
+    tst w2, #2                      // raw external C/NumPy ptr (: ptr / : fptr) -> never touch [-8]
+    b.ne .Ln_bram_ld_fast
+    tst w2, #1
+    b.ne .Ln_bram_ld_chk
 
     // Branchless negative-index mux: len=[arr-8]; tmp=idx+len; idx<0 ? tmp : idx
     // ldur x16, [xarr, #-8] = 0xF85F8000 | (Rn<<5) | 16
@@ -1317,6 +1324,14 @@ _bitstream_emit:
     orr w0, w0, w24, lsl #16
     bl  .Lemit32
     mov w24, #16
+
+.Ln_bram_ld_chk:
+    ADRP_ADDR x0, _bs_bounds_chk
+    ldr x0, [x0]
+    cbz x0, .Ln_bram_ld_fast
+    mov w0, w23
+    mov w1, w24
+    bl  .Lemit_bounds_check
 
 .Ln_bram_ld_fast:
     // LDR Rd, [xarr, xidx, LSL #3] = 0xF8607800 | (Rm<<16) | (Rn<<5) | Rd
@@ -1349,7 +1364,10 @@ _bitstream_emit:
     mov w22, w0
 
     ldrb w2, [x19, #NODE_OFF_AUX]
-    cbnz w2, .Ln_bram_st_fast
+    tst w2, #2                      // raw external C/NumPy ptr -> never touch [-8]
+    b.ne .Ln_bram_st_fast
+    tst w2, #1
+    b.ne .Ln_bram_st_chk
 
     // Branchless negative-index mux
     mov w0, #0x8010
@@ -1369,6 +1387,14 @@ _bitstream_emit:
     orr w0, w0, w24, lsl #16
     bl  .Lemit32
     mov w24, #16
+
+.Ln_bram_st_chk:
+    ADRP_ADDR x0, _bs_bounds_chk
+    ldr x0, [x0]
+    cbz x0, .Ln_bram_st_fast
+    mov w0, w23
+    mov w1, w24
+    bl  .Lemit_bounds_check
 
 .Ln_bram_st_fast:
     // STR val, [xarr, xidx, LSL #3] = 0xF8207800 | (Rm<<16) | (Rn<<5) | Rt
@@ -2371,8 +2397,75 @@ _bitstream_emit:
     ldp x29, x30, [sp], #64
     ret
 
+// ----------------------------------------------------------------------------
+// .Lemit_bounds_check(w0 = arr_reg, w1 = idx_reg):
+// Emits 3-instruction hot-path unsigned range check:
+//   ldur x17, [xarr, #-8]; cmp xidx, x17; b.lo .Lok; <cold OOB trap>
+// ----------------------------------------------------------------------------
+.Lemit_bounds_check:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov w19, w0                     // arr_reg
+    mov w20, w1                     // idx_reg
+
+    // 1. ldur x17, [arr_reg, #-8] = 0xF85F8011 | (arr_reg << 5)
+    mov w0, #0x8011
+    movk w0, #0xF85F, lsl #16
+    orr w0, w0, w19, lsl #5
+    bl  .Lemit32
+
+    // 2. cmp idx_reg, x17 (SUBS XZR, idx_reg, X17) = 0xEB11001F | (idx_reg << 5)
+    mov w0, #0x001F
+    movk w0, #0xEB11, lsl #16
+    orr w0, w0, w20, lsl #5
+    bl  .Lemit32
+
+    // 3. Save offset & emit placeholder B.LO #0 (0x54000003)
+    ADRP_ADDR x0, _bs_off
+    ldr x21, [x0]                   // patch_off
+    mov w0, #0x0003
+    movk w0, #0x5400, lsl #16
+    bl  .Lemit32
+
+    // 4. Cold trap path: _rt_oob_die(idx, len) or _bm_fn_oob_die(idx, len)
+    mov w0, #0
+    mov w1, w20                     // idx -> x0 (before overwriting x1!)
+    bl  .Lemit_mov_reg
+    mov w0, #1
+    mov w1, #17                     // len -> x1
+    bl  .Lemit_mov_reg
+    ADRP_ADDR x0, _bs_is_bm
+    ldr x0, [x0]
+    cbnz x0, .Lbc_bm
+    ADRP_ADDR x0, _rt_oob_die
+    bl  .Lemit_call_rt
+    b   .Lbc_patch
+.Lbc_bm:
+    ADRP_ADDR x0, _bm_fn_oob_die
+    bl  .Lemit_call_bm
+
+.Lbc_patch:
+    // Inline patch B.LO imm19 at patch_off (x21)
+    ADRP_ADDR x0, _bs_off
+    ldr x1, [x0]
+    sub x2, x1, x21
+    lsr x2, x2, #2                  // word delta
+    and w2, w2, #0x7FFFF
+    ADRP_ADDR x3, _bs_buf
+    ldr x3, [x3]
+    ldr w4, [x3, x21]
+    orr w4, w4, w2, lsl #5
+    str w4, [x3, x21]
+
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
 RODATA_SEC
-_str_err_jit_oom:   .asciz "pyfabric: JIT bitstream buffer exceeded (1 MB)\n"
+_str_err_jit_oom:   .asciz "pyfabric: JIT bitstream buffer exceeded (4 MB)\n"
 _str_err_frame_oom: .asciz "pyfabric: stack frame size exceeded (4 KB)\n"
 
 BSS_SEC
@@ -2381,6 +2474,7 @@ _bs_buf:        .space 8
 _bs_off:        .space 8
 _bs_fix_cnt:    .space 8
 _bs_is_bm:      .space 8
+_bs_bounds_chk: .space 8
 _bs_extra_base: .space 4
 _bs_spill_base: .space 4
 .align 4

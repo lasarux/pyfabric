@@ -1,10 +1,13 @@
 # Build artifacts
 build/
 pyfabric
+libpyfabric.dylib
+libpyfabric.so
 
-# Generated example renders & bare-metal kernel images
+# Generated example renders, Verilog & bare-metal kernel images
 examples/*.ppm
 examples/*.bin
+examples/*.v
 
 # Python cache
 __pycache__/

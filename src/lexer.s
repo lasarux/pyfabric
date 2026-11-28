@@ -450,8 +450,14 @@ _lex_source:
     mov x0, x6                      // ptr
     mov x1, x5                      // len
     bl  .Lmatch_keyword             // returns tok_kind in x4 (TOK_IDENT if not kw)
+    cmp x4, #TOK_KW_UNSUP
+    b.eq .Llex_unsup_kw
     bl  .Lemit_tok
     b   .Llex_loop
+.Llex_unsup_kw:
+    ADRP_ADDR x0, _str_err_unsup
+    mov x1, x22
+    bl  _rt_die_line
 
 // Operators & punctuation
 .Lchk_ops:
@@ -800,8 +806,22 @@ _kw_not:      .asciz "not"
 _kw_True:     .asciz "True"
 _kw_False:    .asciz "False"
 _kw_global:   .asciz "global"
+_kw_import:   .asciz "import"
+_kw_from:     .asciz "from"
+_kw_class:    .asciz "class"
+_kw_try:      .asciz "try"
+_kw_except:   .asciz "except"
+_kw_with:     .asciz "with"
+_kw_lambda:   .asciz "lambda"
+_kw_yield:    .asciz "yield"
+_kw_raise:    .asciz "raise"
+_kw_assert:   .asciz "assert"
+_kw_del:      .asciz "del"
+_kw_async:    .asciz "async"
+_kw_await:    .asciz "await"
 _str_err_indent: .asciz "pyfabric: indentation error"
 _str_err_char:   .asciz "pyfabric: unexpected character"
+_str_err_unsup:  .asciz "pyfabric: unsupported Python keyword (import/class/try/with/lambda/yield/raise/assert/del/async/await)"
 _str_err_toks:   .asciz "pyfabric: token buffer capacity exceeded\n"
 
 DATA_SEC
@@ -824,6 +844,19 @@ _kw_table:
     .quad _kw_True,     4, TOK_KW_TRUE
     .quad _kw_False,    5, TOK_KW_FALSE
     .quad _kw_global,   6, TOK_KW_GLOBAL
+    .quad _kw_import,   6, TOK_KW_UNSUP
+    .quad _kw_from,     4, TOK_KW_UNSUP
+    .quad _kw_class,    5, TOK_KW_UNSUP
+    .quad _kw_try,      3, TOK_KW_UNSUP
+    .quad _kw_except,   6, TOK_KW_UNSUP
+    .quad _kw_with,     4, TOK_KW_UNSUP
+    .quad _kw_lambda,   6, TOK_KW_UNSUP
+    .quad _kw_yield,    5, TOK_KW_UNSUP
+    .quad _kw_raise,    5, TOK_KW_UNSUP
+    .quad _kw_assert,   6, TOK_KW_UNSUP
+    .quad _kw_del,      3, TOK_KW_UNSUP
+    .quad _kw_async,    5, TOK_KW_UNSUP
+    .quad _kw_await,    5, TOK_KW_UNSUP
     .quad 0,            0, 0
 
 BSS_SEC
