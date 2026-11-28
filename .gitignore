@@ -1,0 +1,12 @@
+# Build artifacts
+build/
+pyfabric
+
+# Generated example renders & bare-metal kernel images
+examples/*.ppm
+examples/*.bin
+
+# Python cache
+__pycache__/
+*.pyc
+.DS_Store
