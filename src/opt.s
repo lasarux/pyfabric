@@ -407,14 +407,64 @@ _opt_netlist:
     ldr w3, [x10, #NODE_OFF_IMM]
     ldr x5, [x22, x3, lsl #3]       // rhs constant C
 
-    // x + 0 -> x, x - 0 -> x
+    // x + 0 -> x, x - 0 -> x, or immediate ADD/SUB (#imm12 in 0..4095!)
     cmp w8, #OP_ADD
-    b.eq .Lsr_add_sub
+    b.eq .Lsr_add
     cmp w8, #OP_SUB
-    b.ne .Lsr_mul
-.Lsr_add_sub:
-    cbnz x5, .Lp1_next
-    b   .Lsr_copy_lhs
+    b.eq .Lsr_sub
+    b   .Lsr_mul
+
+.Lsr_add:
+    cbz x5, .Lsr_copy_lhs
+    // If 0 < C <= 4095: OP_ADD_IMM(x, C) (skip if LHS is OP_MUL so DSP_MADD can still fuse!)
+    add x6, x21, w24, uxtw #4
+    ldrb w7, [x6, #NODE_OFF_OP]
+    cmp w7, #OP_MUL
+    b.eq .Lp1_next
+    cmp x5, #0
+    b.gt .Lsr_add_pos
+    // Negative C in [-4095, -1] -> OP_SUB_IMM(x, -C)
+    neg x6, x5
+    cmp x6, #4095
+    b.gt .Lp1_next
+    mov w1, #OP_SUB_IMM
+    strb w1, [x23, #NODE_OFF_OP]
+    mov w2, #WIRE_NONE
+    strh w2, [x23, #NODE_OFF_IN1]
+    str  w6, [x23, #NODE_OFF_IMM]
+    b   .Lp1_next
+.Lsr_add_pos:
+    cmp x5, #4095
+    b.gt .Lp1_next
+    mov w1, #OP_ADD_IMM
+    strb w1, [x23, #NODE_OFF_OP]
+    mov w2, #WIRE_NONE
+    strh w2, [x23, #NODE_OFF_IN1]
+    str  w5, [x23, #NODE_OFF_IMM]
+    b   .Lp1_next
+
+.Lsr_sub:
+    cbz x5, .Lsr_copy_lhs
+    cmp x5, #0
+    b.gt .Lsr_sub_pos
+    neg x6, x5
+    cmp x6, #4095
+    b.gt .Lp1_next
+    mov w1, #OP_ADD_IMM
+    strb w1, [x23, #NODE_OFF_OP]
+    mov w2, #WIRE_NONE
+    strh w2, [x23, #NODE_OFF_IN1]
+    str  w6, [x23, #NODE_OFF_IMM]
+    b   .Lp1_next
+.Lsr_sub_pos:
+    cmp x5, #4095
+    b.gt .Lp1_next
+    mov w1, #OP_SUB_IMM
+    strb w1, [x23, #NODE_OFF_OP]
+    mov w2, #WIRE_NONE
+    strh w2, [x23, #NODE_OFF_IN1]
+    str  w5, [x23, #NODE_OFF_IMM]
+    b   .Lp1_next
 
 .Lsr_mul:
     cmp w8, #OP_MUL
@@ -422,6 +472,19 @@ _opt_netlist:
     cbz x5, .Lsr_zero
     cmp x5, #1
     b.eq .Lsr_copy_lhs
+    // Small odd-multiplier shifted-add (1 cycle instead of 3-4 cycle MUL/MADD!):
+    //   x * 3 -> add x, x, lsl #1
+    //   x * 5 -> add x, x, lsl #2
+    //   x * 9 -> add x, x, lsl #3
+    mov w6, #1
+    cmp x5, #3
+    b.eq .Lsr_mul_addshl
+    mov w6, #2
+    cmp x5, #5
+    b.eq .Lsr_mul_addshl
+    mov w6, #3
+    cmp x5, #9
+    b.eq .Lsr_mul_addshl
     mov x0, x5
     bl  .Lis_pow2
     cmp x0, #0
@@ -432,6 +495,16 @@ _opt_netlist:
     strb w0, [x23, #NODE_OFF_AUX]
     mov w2, #WIRE_NONE
     strh w2, [x23, #NODE_OFF_IN1]
+    b   .Lp1_next
+.Lsr_mul_addshl:
+    mov w1, #OP_DSP_ADD_SHL
+    strb w1, [x23, #NODE_OFF_OP]
+    strb w6, [x23, #NODE_OFF_AUX]
+    strh w24, [x23, #NODE_OFF_IN1]  // in1 = x (same as in0!)
+    ADRP_ADDR x11, _g_stat_dsp_fusions
+    ldr x12, [x11]
+    add x12, x12, #1
+    str x12, [x11]
     b   .Lp1_next
 
 .Lsr_div:
@@ -487,7 +560,7 @@ _opt_netlist:
 
 .Lsr_shr:
     cmp w8, #OP_SHR
-    b.ne .Lp1_next
+    b.ne .Lsr_cmp_imm
     cmp x5, #0
     b.lt .Lp1_next
     cmp x5, #63
@@ -497,6 +570,20 @@ _opt_netlist:
     strb w5, [x23, #NODE_OFF_AUX]
     mov w2, #WIRE_NONE
     strh w2, [x23, #NODE_OFF_IN1]
+    b   .Lp1_next
+
+.Lsr_cmp_imm:
+    cmp w8, #OP_CMP
+    b.ne .Lp1_next
+    cmp x5, #0
+    b.lt .Lp1_next
+    cmp x5, #4095
+    b.gt .Lp1_next
+    mov w1, #OP_CMP_IMM
+    strb w1, [x23, #NODE_OFF_OP]
+    mov w2, #WIRE_NONE
+    strh w2, [x23, #NODE_OFF_IN1]
+    str  w5, [x23, #NODE_OFF_IMM]
     b   .Lp1_next
 
 .Lsr_zero:
@@ -555,9 +642,9 @@ _opt_netlist:
     cmp w3, #OP_JMP
     b.eq .Lp2_new_bb
     cmp w3, #OP_BRZ
-    b.eq .Lp2_new_bb
+    b.eq .Lp2_try_br
     cmp w3, #OP_BRNZ
-    b.eq .Lp2_new_bb
+    b.eq .Lp2_try_br
 
     cmp w3, #OP_ADD
     b.eq .Lp2_try_add
@@ -567,6 +654,70 @@ _opt_netlist:
     b.eq .Lp2_try_fadd
     cmp w3, #OP_FSUB
     b.eq .Lp2_try_fsub
+    cmp w3, #OP_MUX
+    b.eq .Lp2_try_mux
+    b   .Lp2_next
+
+    // Fuse OP_BRZ / OP_BRNZ consuming OP_CMP or OP_CMP_IMM -> OP_BR_CMP / OP_BR_CMP_IMM!
+.Lp2_try_br:
+    ldrh w4, [x2, #NODE_OFF_IN0]    // cond wire
+    cmp x4, x22
+    b.lt .Lp2_new_bb
+    add x6, x21, w4, uxtw #4
+    ldrb w7, [x6, #NODE_OFF_OP]
+    cmp w7, #OP_CMP
+    b.eq .Lp2_fuse_brcmp
+    cmp w7, #OP_CMP_IMM
+    b.ne .Lp2_new_bb
+    // OP_BR_CMP_IMM: in0 = cmp.in0, next = cmp.imm (u12), aux = cc (inverted for BRZ), imm = label
+    ldrh w8, [x6, #NODE_OFF_IN0]
+    ldr  w9, [x6, #NODE_OFF_IMM]
+    ldrb w10, [x6, #NODE_OFF_AUX]
+    cmp w3, #OP_BRZ
+    b.ne .Lp2_bci_go
+    eor w10, w10, #1                // negate CC for BRZ!
+.Lp2_bci_go:
+    mov w11, #OP_BR_CMP_IMM
+    strb w11, [x2, #NODE_OFF_OP]
+    strb w10, [x2, #NODE_OFF_AUX]
+    strh w8,  [x2, #NODE_OFF_IN0]
+    mov w12, #WIRE_NONE
+    strh w12, [x2, #NODE_OFF_IN1]
+    strh w9,  [x2, #NODE_OFF_NEXT]
+    b   .Lp2_new_bb
+
+.Lp2_fuse_brcmp:
+    ldrh w8, [x6, #NODE_OFF_IN0]
+    ldrh w9, [x6, #NODE_OFF_IN1]
+    ldrb w10, [x6, #NODE_OFF_AUX]
+    cmp w3, #OP_BRZ
+    b.ne .Lp2_bc_go
+    eor w10, w10, #1
+.Lp2_bc_go:
+    mov w11, #OP_BR_CMP
+    strb w11, [x2, #NODE_OFF_OP]
+    strb w10, [x2, #NODE_OFF_AUX]
+    strh w8,  [x2, #NODE_OFF_IN0]
+    strh w9,  [x2, #NODE_OFF_IN1]
+    b   .Lp2_new_bb
+
+    // Fuse OP_MUX consuming OP_CMP_IMM -> OP_MUX_CMP_IMM (eliminates cset in Collatz!)
+.Lp2_try_mux:
+    ldrh w4, [x2, #NODE_OFF_IN2]    // cond wire
+    cmp x4, x22
+    b.lt .Lp2_next
+    add x6, x21, w4, uxtw #4
+    ldrb w7, [x6, #NODE_OFF_OP]
+    cmp w7, #OP_CMP_IMM
+    b.ne .Lp2_next
+    ldrh w8, [x6, #NODE_OFF_IN0]    // lhs of cmp
+    ldr  w9, [x6, #NODE_OFF_IMM]    // imm12
+    ldrb w10, [x6, #NODE_OFF_AUX]   // cc
+    mov w11, #OP_MUX_CMP_IMM
+    strb w11, [x2, #NODE_OFF_OP]
+    strb w10, [x2, #NODE_OFF_AUX]
+    strh w8,  [x2, #NODE_OFF_IN2]
+    str  w9,  [x2, #NODE_OFF_IMM]
     b   .Lp2_next
 
 .Lp2_new_bb:

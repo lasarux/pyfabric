@@ -173,7 +173,13 @@ _pnr_allocate:
     cmp w4, #OP_POKE64
     b.le .Lalloc_next
     cmp w4, #OP_WFI
-    b.ge .Lalloc_next               // OP_WFI(75), OP_POWEROFF(76) produce no wire
+    b.lt .Lalloc_val
+    cmp w4, #OP_POWEROFF
+    b.le .Lalloc_next               // OP_WFI(75), OP_POWEROFF(76) produce no wire
+    cmp w4, #OP_BR_CMP
+    b.eq .Lalloc_next
+    cmp w4, #OP_BR_CMP_IMM
+    b.eq .Lalloc_next               // fused branches produce no wire!
 
 .Lalloc_val:
     ldr w28, [x23, x26, lsl #2]     // end_use = last_use[i]
@@ -211,6 +217,80 @@ _pnr_allocate:
     b   .Lalloc_next
 
 .Lalloc_check_call:
+    // --- Flip-Flop Destination Coalescing! ---
+    // If last_use[i] is OP_FFLOP_WR(slot < 10, in0=i), compute directly into x19+slot
+    // (eliminates trailing `mov x19, x9`!), provided x19+slot isn't live/clobbered in [i..end_use).
+    cmp x28, x26
+    b.le .Lcoal_skip
+    add x6, x22, w28, uxtw #4
+    ldrb w7, [x6, #NODE_OFF_OP]
+    cmp w7, #OP_FFLOP_WR
+    b.ne .Lcoal_skip
+    ldrh w8, [x6, #NODE_OFF_IN0]
+    cmp w8, w26
+    b.ne .Lcoal_skip
+    ldr w5, [x6, #NODE_OFF_IMM]     // target Flip-Flop slot
+    cmp w5, #MAX_PINNED_FLOPS
+    b.ge .Lcoal_skip
+    add w10, w5, #19                // target physical reg x19 + slot
+
+    // Safety check 1: No earlier live wire k in [start..i-1] with reg == x10 has last_use[k] > i
+    mov x6, x20
+.Lcoal_chk1:
+    cmp x6, x26
+    b.ge .Lcoal_chk2_start
+    add x7, x22, x6, lsl #4
+    ldrb w8, [x7, #NODE_OFF_FLAGS]
+    tst w8, #FLAG_DEAD
+    b.ne .Lcoal_chk1_next
+    ldrb w8, [x7, #NODE_OFF_REG]
+    cmp w8, w10
+    b.ne .Lcoal_chk1_next
+    ldr w9, [x23, x6, lsl #2]       // last_use[k]
+    cmp w9, w26
+    b.gt .Lcoal_skip                // still live after i -> cannot overwrite x10 yet!
+.Lcoal_chk1_next:
+    add x6, x6, #1
+    b   .Lcoal_chk1
+
+    // Safety check 2: No intervening node k in [i+1..end_use-1] reads/writes slot or branches
+.Lcoal_chk2_start:
+    add x6, x26, #1
+.Lcoal_chk2:
+    cmp x6, x28
+    b.ge .Lcoal_take
+    add x7, x22, x6, lsl #4
+    ldrb w8, [x7, #NODE_OFF_FLAGS]
+    tst w8, #FLAG_DEAD
+    b.ne .Lcoal_chk2_next
+    ldrb w8, [x7, #NODE_OFF_OP]
+    cmp w8, #OP_FFLOP_RD
+    b.eq .Lcoal_chk_slot
+    cmp w8, #OP_FFLOP_WR
+    b.eq .Lcoal_chk_slot
+    cmp w8, #OP_LABEL
+    b.lt .Lcoal_chk2_next
+    cmp w8, #OP_BRNZ
+    b.le .Lcoal_skip                // control flow in between
+    cmp w8, #OP_BR_CMP
+    b.eq .Lcoal_skip
+    cmp w8, #OP_BR_CMP_IMM
+    b.eq .Lcoal_skip
+    b   .Lcoal_chk2_next
+.Lcoal_chk_slot:
+    ldr w9, [x7, #NODE_OFF_IMM]
+    cmp w9, w5
+    b.eq .Lcoal_skip
+.Lcoal_chk2_next:
+    add x6, x6, #1
+    b   .Lcoal_chk2
+
+.Lcoal_take:
+    // Safe! Pin output directly to target Flip-Flop register x19+slot!
+    strb w10, [x27, #NODE_OFF_REG]
+    b   .Lalloc_next
+
+.Lcoal_skip:
     // If wire lifetime crosses a call (call_pref[end_use] > call_pref[i]), spill it!
     ldr w6, [x24, x26, lsl #2]      // call_pref[i]
     ldr w7, [x24, x28, lsl #2]      // call_pref[end_use]

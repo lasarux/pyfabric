@@ -18,15 +18,15 @@ flowchart LR
 
 | File | Responsibility |
 | :--- | :--- |
-| [src/defs.inc](file:///Users/lasarux/ai/projects/python/src/defs.inc) | Token IDs, 77 netlist opcodes (`OP_NOP`..`OP_POWEROFF`), 16-byte struct offsets, Phase 2 capacities (64K nodes / 256 MB BRAM), bare-metal RAM layout, and dual-OS Darwin/Linux macros. |
+| [src/defs.inc](file:///Users/lasarux/ai/projects/python/src/defs.inc) | Token IDs, 83 netlist opcodes (`OP_NOP`..`OP_MUX_CMP_IMM`), 16-byte struct offsets, Phase 2 capacities (64K nodes / 256 MB BRAM), bare-metal RAM layout, and dual-OS Darwin/Linux macros. |
 | [src/main.s](file:///Users/lasarux/ai/projects/python/src/main.s) | CLI parser (`--netlist`, `--disasm`, `--stats`, `--bare-metal -o`, `-e`, plus script arg forwarding), file/inline loader, nanosecond telemetry, kernel binary writer, netlist & bitstream dumpers. |
-| [src/runtime.s](file:///Users/lasarux/ai/projects/python/src/runtime.s) | Dual-OS JIT fabric setup (`MAP_JIT` + `pthread_jit_write_protect_np` on macOS; `mmap` + `mprotect` + bare-metal `dc cvau`/`ic ivau` on Linux AArch64), 256 MB BRAM bump-allocator, `mach_absolute_time`/`clock_gettime` timer, float parse/print, line-numbered error diagnostics, and file/stdin/CLI I/O pins. |
+| [src/runtime.s](file:///Users/lasarux/ai/projects/python/src/runtime.s) | Dual-OS JIT fabric setup (`MAP_JIT` + `pthread_jit_write_protect_np` on macOS; `mmap` + `mprotect` + bare-metal `dc cvau`/`ic ivau` on Linux AArch64), 256 MB BRAM bump-allocator with 128-bit NEON `stp q0, q0` fill, `mach_absolute_time`/`clock_gettime` timer, float parse/print, line-numbered error diagnostics, and file/stdin/CLI I/O pins. |
 | [src/bm_stub.s](file:///Users/lasarux/ai/projects/python/src/bm_stub.s) | Position-independent bare-metal ARM64 boot image blob: 64-byte standard `"ARM\x64"` boot header, EL1 FP/SIMD enable (`CPACR_EL1`), 8 MB kernel stack, PL011 UART0 (`0x09000000`) serial driver, bare-metal BRAM bump allocator, and PSCI `SYSTEM_OFF` shutdown. |
 | [src/lexer.s](file:///Users/lasarux/ai/projects/python/src/lexer.s) | Indentation-stack tokenizer emitting fixed 16-byte tokens into `_g_tokens[131072]` with line tracking; scans decimal/hex/bin ints, IEEE-754 float literals (`3.14`, `1e-5`), strings, `global`, `->`, `/=`, and operators. |
 | [src/synth.s](file:///Users/lasarux/ai/projects/python/src/synth.s) | Two-pass HLS frontend: Pass A pre-scans all `def` IP Cores (including `: float` / `-> float` annotations) and discovers shared module-level globals; Pass B synthesizes `__main__` first (propagating global types) then all `def` IP Cores directly into `_g_nodes[65534]`. |
-| [src/opt.s](file:///Users/lasarux/ai/projects/python/src/opt.s) | In-place netlist optimization: Copy bypass, Constant Propagation, Algebraic/Pow2 Strength Reduction, Integer & FP DSP Slice Fusion (`MADD`, `MSUB`, `ADD_SHL`, `FMADD`, `FMSUB`), and Backwards Liveness DCE. |
-| [src/pnr.s](file:///Users/lasarux/ai/projects/python/src/pnr.s) | Linear-scan register allocator: computes `last_use[]` and `call_prefix[]`, pins Flip-Flops to `x19`–`x28`, allocates combinational wires to `x9`–`x15`, spills cleanly across calls & I/O pins. |
-| [src/bitstream.s](file:///Users/lasarux/ai/projects/python/src/bitstream.s) | Direct 32-bit AArch64 instruction encoder (integer ALU, hardware IEEE-754 FP & FMA, branchless MUX & floor div/mod, BRAM, Global Flip-Flops, I/O pins) + forward branch/call fixup patcher. |
+| [src/opt.s](file:///Users/lasarux/ai/projects/python/src/opt.s) | In-place netlist optimization: Copy bypass, Constant Propagation, Algebraic/Pow2 & Odd-Multiplier (`*3/*5/*9`) Strength Reduction, Immediate ALU (`ADD/SUB/CMP_IMM`), Fused Compare-Branch & Compare-MUX (`BR_CMP`, `BR_CMP_IMM`, `MUX_CMP_IMM`), Integer & FP DSP Slice Fusion (`MADD`, `MSUB`, `ADD_SHL`, `FMADD`, `FMSUB`), and Backwards Liveness DCE. |
+| [src/pnr.s](file:///Users/lasarux/ai/projects/python/src/pnr.s) | Linear-scan register allocator: computes `last_use[]` and `call_prefix[]`, pins Flip-Flops to `x19`–`x28`, coalesces single-use ALU destinations directly into Flip-Flops, allocates combinational wires to `x9`–`x15`, and spills cleanly across calls & I/O pins. |
+| [src/bitstream.s](file:///Users/lasarux/ai/projects/python/src/bitstream.s) | Direct 32-bit AArch64 instruction encoder (immediate/register ALU, logical bitmask `AND`, fused `CMP+B.cond`/`CSEL`, hardware IEEE-754 FP & FMA, branchless MUX & floor div/mod, BRAM, Global Flip-Flops, I/O pins) + forward branch/call fixup patcher. |
 
 ---
 
@@ -42,7 +42,7 @@ flowchart LR
 
 ### 2.2 Circuit Netlist Node (16 bytes)
 ```text
-+0  u8   opcode (OP_NOP=0 .. OP_IO_PRINT_NL=43)
++0  u8   opcode (OP_NOP=0 .. OP_MUX_CMP_IMM=82)
 +1  u8   flags  (bit0=LIVE, bit1=PURE, bit2=NONNEG, bit3=BOOL, bit4=PINNED, bit5=DEAD)
 +2  u8   reg    (physical reg 0..28, 0xFE=REG_SPILLED, 0xFF=REG_NONE)
 +3  u8   aux    (ARM64 CC_*, shift amt 0..63, arg index, or BRAM nonneg fast-path bit)

@@ -208,8 +208,17 @@ _rt_bram_alloc:
     str x0, [x4]
     add x6, x4, #8
 
+    // Fast 128-bit NEON vectorized fill (32 bytes / 4 int64s per iteration!)
     mov x7, x0
     mov x5, x6
+    dup v0.2d, x1
+.Lbram_fill_vec:
+    cmp x7, #4
+    b.lt .Lbram_fill_tail
+    stp q0, q0, [x5], #32
+    sub x7, x7, #4
+    b   .Lbram_fill_vec
+.Lbram_fill_tail:
     cbz x7, .Lbram_done
 .Lbram_fill:
     str x1, [x5], #8

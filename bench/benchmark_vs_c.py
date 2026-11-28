@@ -2,6 +2,7 @@
 """Head-to-head benchmark: PyFabric vs C (clang -O0/-O2/-O3) vs C++ (clang++ -O3) vs CPython."""
 import os
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -344,45 +345,33 @@ def resolve_toolchain():
     return "clang", "clang++", []
 
 
-def run_c_variant(compiler, flags, src_path, bin_path, runs=3):
+def compile_c(compiler, flags, src_path, bin_path):
     tc0 = time.perf_counter()
     subprocess.run([compiler, *flags, src_path, "-o", bin_path], check=True)
-    comp_ms = (time.perf_counter() - tc0) * 1000.0
-
-    best_us = None
-    out_val = None
-    for _ in range(runs):
-        r = subprocess.run([bin_path], capture_output=True, text=True, check=True)
-        out_val = r.stdout.strip()
-        m = re.search(r"EXEC_US=(\d+)", r.stderr)
-        us = int(m.group(1))
-        if best_us is None or us < best_us:
-            best_us = us
-    return comp_ms, best_us / 1000.0, out_val
+    return (time.perf_counter() - tc0) * 1000.0
 
 
-def run_pyfabric(py_path, runs=3):
-    best_comp_us = None
-    best_exec_us = None
-    out_val = None
-    for _ in range(runs):
-        r = subprocess.run([PYFABRIC, "--stats", py_path], capture_output=True, text=True, check=True)
-        out_val = r.stdout.strip().splitlines()[0].strip()
-        mc = re.search(r"Compile time\s*:\s*(\d+)\s*us", r.stdout)
-        me = re.search(r"Execute time\s*:\s*(\d+)\s*us", r.stdout)
-        c_us, e_us = int(mc.group(1)), int(me.group(1))
-        if best_exec_us is None or e_us < best_exec_us:
-            best_exec_us = e_us
-            best_comp_us = c_us
-    return best_comp_us, best_exec_us / 1000.0, out_val
+def exec_c_once(bin_path):
+    r = subprocess.run([bin_path], capture_output=True, text=True, check=True)
+    out_val = r.stdout.strip()
+    m = re.search(r"EXEC_US=(\d+)", r.stderr)
+    return int(m.group(1)) / 1000.0, out_val
+
+
+def exec_pyfabric_once(py_path):
+    r = subprocess.run([PYFABRIC, "--stats", py_path], capture_output=True, text=True, check=True)
+    out_val = r.stdout.strip().splitlines()[0].strip()
+    mc = re.search(r"Compile time\s*:\s*(\d+)\s*us", r.stdout)
+    me = re.search(r"Execute time\s*:\s*(\d+)\s*us", r.stdout)
+    return int(mc.group(1)), int(me.group(1)) / 1000.0, out_val
 
 
 def main():
     hdr = (
         f"{'Benchmark':<34} | {'PyFabric':>9} | {'C -O0':>9} | {'C -O2':>9} | "
-        f"{'C -O3':>9} | {'C++ -O3':>9} | {'PF/C-O3':>8} | {'PF/C-O0':>8}"
+        f"{'C -O3':>9} | {'C++ -O3':>9} | {'PF/C-O3':>8} | {'PF/C-O0':>12}"
     )
-    print("=== Pure Execution Time (best of 3 runs, ms) ===")
+    print("=== Pure Execution Time (2 warmup + 11 interleaved runs, median ms) ===")
     print(hdr)
     print("-" * len(hdr))
 
@@ -393,6 +382,12 @@ def main():
             py_p = os.path.join(td, "b.py")
             c_p = os.path.join(td, "b.c")
             cpp_p = os.path.join(td, "b.cpp")
+            b0, b2, b3, bcpp = (
+                os.path.join(td, "c0"),
+                os.path.join(td, "c2"),
+                os.path.join(td, "c3"),
+                os.path.join(td, "cpp3"),
+            )
             with open(py_p, "w") as f:
                 f.write(b["py"].lstrip())
             with open(c_p, "w") as f:
@@ -400,23 +395,42 @@ def main():
             with open(cpp_p, "w") as f:
                 f.write(b["cpp"].lstrip())
 
-            pf_comp_us, pf_ms, pf_out = run_pyfabric(py_p)
-            c0_comp, c0_ms, c0_out = run_c_variant(cc, [*sys_flags, "-O0"], c_p, os.path.join(td, "c0"))
-            c2_comp, c2_ms, c2_out = run_c_variant(cc, [*sys_flags, "-O2"], c_p, os.path.join(td, "c2"))
-            c3_comp, c3_ms, c3_out = run_c_variant(cc, [*sys_flags, "-O3"], c_p, os.path.join(td, "c3"))
-            cpp3_comp, cpp3_ms, cpp3_out = run_c_variant(
-                cxx, [*sys_flags, "-O3", "-std=c++17"], cpp_p, os.path.join(td, "cpp3")
-            )
+            c0_comp = compile_c(cc, [*sys_flags, "-O0"], c_p, b0)
+            c2_comp = compile_c(cc, [*sys_flags, "-O2"], c_p, b2)
+            c3_comp = compile_c(cc, [*sys_flags, "-O3"], c_p, b3)
+            cpp3_comp = compile_c(cxx, [*sys_flags, "-O3", "-std=c++17"], cpp_p, bcpp)
 
-            assert pf_out == c0_out == c2_out == c3_out == cpp3_out, (
-                f"Output mismatch on {b['name']}: {pf_out} vs {c3_out}"
-            )
+            pf_cs, pf_s, c0_s, c2_s, c3_s, cpp3_s = [], [], [], [], [], []
+            for run in range(13):  # 2 warmup + 11 interleaved measured runs
+                pf_cu, t_pf, pf_out = exec_pyfabric_once(py_p)
+                t_c0, c0_out = exec_c_once(b0)
+                t_c2, c2_out = exec_c_once(b2)
+                t_c3, c3_out = exec_c_once(b3)
+                t_cpp3, cpp3_out = exec_c_once(bcpp)
+                if run == 0:
+                    assert pf_out == c0_out == c2_out == c3_out == cpp3_out, (
+                        f"Output mismatch on {b['name']}: {pf_out} vs {c3_out}"
+                    )
+                if run >= 2:
+                    pf_cs.append(pf_cu)
+                    pf_s.append(t_pf)
+                    c0_s.append(t_c0)
+                    c2_s.append(t_c2)
+                    c3_s.append(t_c3)
+                    cpp3_s.append(t_cpp3)
+
+            pf_comp_us = int(statistics.median(pf_cs))
+            pf_ms = statistics.median(pf_s)
+            c0_ms = statistics.median(c0_s)
+            c2_ms = statistics.median(c2_s)
+            c3_ms = statistics.median(c3_s)
+            cpp3_ms = statistics.median(cpp3_s)
 
             ratio_o3 = pf_ms / max(c3_ms, 0.001)
             ratio_o0 = c0_ms / max(pf_ms, 0.001)
             print(
                 f"{b['name']:<34} | {pf_ms:>6.2f} ms | {c0_ms:>6.2f} ms | {c2_ms:>6.2f} ms | "
-                f"{c3_ms:>6.2f} ms | {cpp3_ms:>6.2f} ms | {ratio_o3:>6.2f}x | {ratio_o0:>6.2f}x faster"
+                f"{c3_ms:>6.2f} ms | {cpp3_ms:>6.2f} ms | {ratio_o3:>6.2f}x | {ratio_o0:>5.2f}x faster"
             )
             comp_rows.append((b["name"], pf_comp_us, c3_comp, cpp3_comp, pf_ms, c3_ms, cpp3_ms))
 

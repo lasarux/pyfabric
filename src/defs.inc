@@ -227,6 +227,14 @@
 .equ OP_WFI,            75      // -> wfi
 .equ OP_POWEROFF,       76      // -> PSCI SYSTEM_OFF (hvc #0)
 
+// Hardware Peephole Immediate & Fused Branch/MUX Ops (77..82)
+.equ OP_ADD_IMM,        77      // in0 + imm (0..4095) -> ADD Xd, Xn, #imm12
+.equ OP_SUB_IMM,        78      // in0 - imm (0..4095) -> SUB Xd, Xn, #imm12
+.equ OP_CMP_IMM,        79      // in0 <aux:CC> imm (0..4095) -> CMP #imm12; CSET
+.equ OP_BR_CMP,         80      // if (in0 <aux:CC> in1) goto label[imm] -> CMP; B.cond
+.equ OP_BR_CMP_IMM,     81      // if (in0 <aux:CC> next) goto label[imm] -> CMP #imm12; B.cond
+.equ OP_MUX_CMP_IMM,    82      // (in2 <aux:CC> imm) ? in0 : in1 -> CMP #imm12; CSEL
+
 // Bare-Metal Physical RAM Layout (QEMU aarch64 virt: RAM at 0x40000000..0x48000000)
 .equ BM_GLOBALS_ADDR,   0x41000000  // 128 x 8B globals
 .equ BM_META_ADDR,      0x41001000  // +0: bram_cur, +8: load_base, +16: str_pool_off

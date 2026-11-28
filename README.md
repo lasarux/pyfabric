@@ -1,8 +1,8 @@
 # PyFabric
 
-**A ~150 KB, FPGA-inspired, direct-to-ARM64 Python compiler written in pure ARM64 assembly.**
+**An 84 KB (stripped), FPGA-inspired, direct-to-ARM64 Python compiler written in pure ARM64 assembly.**
 
-Zero C compiler. Zero LLVM. Zero Python runtime. Just `/usr/bin/as`, `/usr/bin/ld`, and bare-metal AArch64 machine code flashed straight into executable JIT memory in **~30–50 microseconds**.
+Zero C compiler. Zero LLVM. Zero Python runtime. Just `/usr/bin/as`, `/usr/bin/ld`, and bare-metal AArch64 machine code flashed straight into executable JIT memory in **~30–60 microseconds**.
 
 <p align="center">
   <img src="docs/render.png" alt="320x200 3D scene raytraced in 35.9 ms by PyFabric" width="480" />
@@ -32,19 +32,20 @@ Instead of interpreting bytecode on a stack VM or allocating pointer-heavy AST/S
 
 Measured on **Apple Silicon (`arm64-apple-darwin`)** against **CPython 3.15.2** and **Apple Clang 21** (reproducible via `python3 bench/benchmark.py` and `python3 bench/benchmark_vs_c.py`):
 
-### Pure Execution Time (best of 3 runs)
+### Pure Execution Time (2 warmup + 11 interleaved runs, median)
 
-| Benchmark | **PyFabric** | **CPython 3.15** | **vs. CPython** | **C `-O0`** | **C `-O3`** | **C++ `-O3`** | **PyFabric vs. C `-O3`** |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Mandelbrot 240×160** *(Fixed-Point)* | **2.06 ms** | 145.84 ms | **70.7× faster** | 2.90 ms | 2.37 ms | 2.30 ms | **1.15× faster** (`0.87×`) |
-| **Prime Sieve N=1,000,000** *(BRAM Array)* | **4.34 ms** | 455.32 ms | **104.2× faster** | 9.19 ms | 3.27 ms | 3.23 ms | **1.33×** |
-| **`fib(35)`** *(IP Core Recursion)* | **73.12 ms** | 1,336.80 ms | **18.0× faster** | 80.81 ms | 48.62 ms | 44.49 ms | **1.50×** |
-| **Collatz 1..100,000** *(Branchless MUX)* | **30.25 ms** | 2,239.16 ms | **73.7× faster** | 39.48 ms | 17.67 ms | 17.60 ms | **1.71×** |
-| **DSP MAC Loop 10M** *(loop sink)* | **20.57 ms** | 1,799.66 ms | **87.8× faster** | 35.57 ms | 6.32 ms | 5.29 ms | **3.25×** |
+| Benchmark | **PyFabric** | **CPython 3.15** | **vs. CPython** | **C `-O0`** | **C `-O2`** | **C `-O3`** | **C++ `-O3`** | **PyFabric vs. C `-O3`** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Mandelbrot 240×160** *(Fixed-Point)* | **1.93 ms** | 143.59 ms | **74.5× faster** | 2.44 ms | 1.82 ms | 1.82 ms | 1.82 ms | **1.06×** |
+| **Collatz 1..100,000** *(Branchless MUX)* | **24.81 ms** | 2,412.76 ms | **92.3× faster** | 39.43 ms | 17.66 ms | 17.63 ms | 17.62 ms | **1.41×** |
+| **Prime Sieve N=1,000,000** *(BRAM Array)* | **4.35 ms** | 454.00 ms | **116.1× faster** | 9.68 ms | 3.04 ms | 3.05 ms | 3.10 ms | **1.42×** |
+| **`fib(35)`** *(IP Core Recursion)* | **75.09 ms** | 1,327.63 ms | **18.2× faster** | 81.36 ms | 46.22 ms | 44.97 ms | 45.01 ms | **1.67×** |
+| **DSP MAC Loop 10M** *(volatile sink)* | **11.18 ms** | 1,814.69 ms | **152.0× faster** | 35.20 ms | 5.12 ms | 5.12 ms | 5.12 ms | **2.19×** |
+| **Arto Inkala 2012 Sudoku** *(Knuth DLX)* | **893 µs** | 11.78 ms | **13.2× faster** | — | — | 568 µs | — | **1.57×** |
 
 ### Compile Latency & End-to-End Time (Compile + Run)
-- **PyFabric compiles in 28–53 µs** — **1,600×–5,800× faster than `clang -O3`** (83–165 ms) and **8,500×–20,000× faster than `clang++ -O3`** (441–668 ms).
-- **End-to-end (Compile + Execute)**: PyFabric beats `clang -O3` on **all 5 benchmarks** (e.g., Prime Sieve 1M: **4.38 ms** total vs. **93.9 ms** for `clang -O3`).
+- **PyFabric compiles in 34–60 µs** — **1,575×–2,344× faster than `clang -O3`** (80–105 ms) and **7,200×–17,000× faster than `clang++ -O3`** (430–680 ms).
+- **End-to-end (Compile + Execute)**: PyFabric beats `clang -O3` on **all benchmarks** (e.g., Mandelbrot: **1.99 ms** total vs. **107.0 ms**; Prime Sieve 1M: **4.41 ms** vs. **91.2 ms**; Arto Inkala DLX: **1.53 ms** vs. **177.7 ms**).
 
 ---
 

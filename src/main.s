@@ -716,6 +716,12 @@ _opn_73: .asciz "SYS_FREQ"
 _opn_74: .asciz "SYS_EL"
 _opn_75: .asciz "SYS_WFI"
 _opn_76: .asciz "SYS_PWROFF"
+_opn_77: .asciz "ADD_IMM"
+_opn_78: .asciz "SUB_IMM"
+_opn_79: .asciz "CMP_IMM"
+_opn_80: .asciz "BR_CMP"
+_opn_81: .asciz "BR_CMP_IMM"
+_opn_82: .asciz "MUX_CMP_I"
 
 DATA_SEC
 .align 3
@@ -729,7 +735,8 @@ _op_names:
     .quad _opn_48, _opn_49, _opn_50, _opn_51, _opn_52, _opn_53, _opn_54, _opn_55
     .quad _opn_56, _opn_57, _opn_58, _opn_59, _opn_60, _opn_61, _opn_62, _opn_63
     .quad _opn_64, _opn_65, _opn_66, _opn_67, _opn_68, _opn_69, _opn_70, _opn_71
-    .quad _opn_72, _opn_73, _opn_74, _opn_75, _opn_76
+    .quad _opn_72, _opn_73, _opn_74, _opn_75, _opn_76, _opn_77, _opn_78, _opn_79
+    .quad _opn_80, _opn_81, _opn_82
 
 BSS_SEC
 .align 3

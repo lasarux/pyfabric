@@ -1138,7 +1138,7 @@ _bitstream_emit:
     bl  .Lstore_dst
     b   .Ln_done
 
-    // --- OP_AND_IMM: x & mask (loads mask into x17, emits AND) ---
+    // --- OP_AND_IMM: 1-cycle AND Xd, Xn, #(2^k - 1) bitmask immediate! ---
 .Ln_and_imm:
     cmp w21, #OP_AND_IMM
     b.ne .Ln_fflop_rd
@@ -1146,19 +1146,38 @@ _bitstream_emit:
     mov w1, #16
     bl  .Lload_wire
     mov w23, w0
-    ldr w2, [x19, #NODE_OFF_IMM]
-    ADRP_ADDR x3, _g_const_pool
-    ldr x1, [x3, x2, lsl #3]
-    mov w0, #17
-    bl  .Lemit_mov_imm64
     mov x0, x19
     bl  .Lget_dst_reg
     mov w22, w0
+    ldr w2, [x19, #NODE_OFF_IMM]
+    ADRP_ADDR x3, _g_const_pool
+    ldr x1, [x3, x2, lsl #3]        // mask = 2^k - 1
+    // Check if mask is (2^k - 1) for 1 <= k <= 63 -> single AND immediate!
+    add x2, x1, #1
+    tst x2, x1
+    b.ne .Ln_and_imm_slow
+    cbz x1, .Ln_and_imm_slow
+    // k = ctz(mask + 1), imms = k - 1
+    rbit x3, x2
+    clz x3, x3
+    sub w3, w3, #1                  // imms = k - 1 (0..62)
+    // AND Xd, Xn, #imm (sf=1, opc=00, 100100, N=1, immr=0, imms): 0x92400000 | (imms<<10) | (Rn<<5) | Rd
     mov w0, #0
-    movk w0, #0x8A11, lsl #16       // AND Xd, Xn, X17 (Rm=17=0x11)
+    movk w0, #0x9240, lsl #16
+    orr w0, w0, w22
+    orr w0, w0, w23, lsl #5
+    orr w0, w0, w3, lsl #10
+    bl  .Lemit32
+    b   .Ln_and_imm_st
+.Ln_and_imm_slow:
+    mov w0, #17
+    bl  .Lemit_mov_imm64
+    mov w0, #0
+    movk w0, #0x8A11, lsl #16       // AND Xd, Xn, X17
     orr w0, w0, w22
     orr w0, w0, w23, lsl #5
     bl  .Lemit32
+.Ln_and_imm_st:
     mov x0, x19
     mov w1, w22
     bl  .Lstore_dst
@@ -2176,19 +2195,174 @@ _bitstream_emit:
 
 .Ln_sys_pwroff:
     cmp w21, #OP_POWEROFF
-    b.ne .Ln_done
+    b.ne .Ln_add_imm
     // PSCI SYSTEM_OFF: movz w0, #0x0008; movk w0, #0x8400, lsl #16; hvc #0
     mov w0, #0x0100
-    movk w0, #0x5280, lsl #16       // MOVZ W0, #8
+    movk w0, #0x5280, lsl #16
     bl  .Lemit32
-    mov w0, #0x0000
-    movk w0, #0x72B0, lsl #16       // MOVK W0, #0x8400, LSL #16 -> 0x72A00000 | (0x8400<<5) = 0x72B08000!
     mov w0, #0x8000
     movk w0, #0x72B0, lsl #16
     bl  .Lemit32
     mov w0, #0x0002
-    movk w0, #0xD400, lsl #16       // HVC #0
+    movk w0, #0xD400, lsl #16
     bl  .Lemit32
+    b   .Ln_done
+
+    // --- OP_ADD_IMM / OP_SUB_IMM: ADD/SUB Xd, Xn, #imm12 ---
+.Ln_add_imm:
+    cmp w21, #OP_ADD_IMM
+    b.eq .Ln_addsub_imm
+    cmp w21, #OP_SUB_IMM
+    b.ne .Ln_cmp_imm
+.Ln_addsub_imm:
+    ldrh w0, [x19, #NODE_OFF_IN0]
+    mov w1, #16
+    bl  .Lload_wire
+    mov w23, w0
+    mov x0, x19
+    bl  .Lget_dst_reg
+    mov w22, w0
+    ldr w2, [x19, #NODE_OFF_IMM]
+    and w2, w2, #0xFFF
+    mov w0, #0
+    cmp w21, #OP_SUB_IMM
+    b.eq .Ln_sub_imm_enc
+    movk w0, #0x9100, lsl #16       // ADD Xd, Xn, #imm12
+    b   .Ln_asi_go
+.Ln_sub_imm_enc:
+    movk w0, #0xD100, lsl #16       // SUB Xd, Xn, #imm12
+.Ln_asi_go:
+    orr w0, w0, w22
+    orr w0, w0, w23, lsl #5
+    orr w0, w0, w2, lsl #10
+    bl  .Lemit32
+    mov x0, x19
+    mov w1, w22
+    bl  .Lstore_dst
+    b   .Ln_done
+
+    // --- OP_CMP_IMM: CMP Xn, #imm12; CSET Rd, cc ---
+.Ln_cmp_imm:
+    cmp w21, #OP_CMP_IMM
+    b.ne .Ln_br_cmp
+    ldrh w0, [x19, #NODE_OFF_IN0]
+    mov w1, #16
+    bl  .Lload_wire
+    mov w23, w0
+    mov x0, x19
+    bl  .Lget_dst_reg
+    mov w22, w0
+    ldr w2, [x19, #NODE_OFF_IMM]
+    and w2, w2, #0xFFF
+    mov w0, #0x001F
+    movk w0, #0xF100, lsl #16       // CMP Xn, #imm12
+    orr w0, w0, w23, lsl #5
+    orr w0, w0, w2, lsl #10
+    bl  .Lemit32
+    ldrb w2, [x19, #NODE_OFF_AUX]
+    eor w2, w2, #1
+    mov w0, #0x07E0
+    movk w0, #0x9A9F, lsl #16       // CSET Rd, cc
+    orr w0, w0, w22
+    orr w0, w0, w2, lsl #12
+    bl  .Lemit32
+    mov x0, x19
+    mov w1, w22
+    bl  .Lstore_dst
+    b   .Ln_done
+
+    // --- OP_BR_CMP: CMP Rn, Rm; B.cond label ---
+.Ln_br_cmp:
+    cmp w21, #OP_BR_CMP
+    b.ne .Ln_br_cmp_imm
+    ldrh w0, [x19, #NODE_OFF_IN0]
+    mov w1, #16
+    bl  .Lload_wire
+    mov w23, w0
+    ldrh w0, [x19, #NODE_OFF_IN1]
+    mov w1, #17
+    bl  .Lload_wire
+    mov w24, w0
+    // CMP Rn, Rm
+    mov w0, #0x001F
+    movk w0, #0xEB00, lsl #16
+    orr w0, w0, w23, lsl #5
+    orr w0, w0, w24, lsl #16
+    bl  .Lemit32
+    // B.cond label (same imm19<<5 layout as CBZ -> FIX_LABEL_CBZ19!)
+    mov w0, #FIX_LABEL_CBZ19
+    ldr w1, [x19, #NODE_OFF_IMM]
+    bl  .Ladd_fixup
+    ldrb w2, [x19, #NODE_OFF_AUX]
+    mov w0, #0
+    movk w0, #0x5400, lsl #16       // B.cond #0 (patched)
+    orr w0, w0, w2
+    bl  .Lemit32
+    b   .Ln_done
+
+    // --- OP_BR_CMP_IMM: CMP Rn, #imm12; B.cond label ---
+.Ln_br_cmp_imm:
+    cmp w21, #OP_BR_CMP_IMM
+    b.ne .Ln_mux_cmp_imm
+    ldrh w0, [x19, #NODE_OFF_IN0]
+    mov w1, #16
+    bl  .Lload_wire
+    mov w23, w0
+    ldrh w2, [x19, #NODE_OFF_NEXT]
+    and w2, w2, #0xFFF
+    mov w0, #0x001F
+    movk w0, #0xF100, lsl #16       // CMP Rn, #imm12
+    orr w0, w0, w23, lsl #5
+    orr w0, w0, w2, lsl #10
+    bl  .Lemit32
+    mov w0, #FIX_LABEL_CBZ19
+    ldr w1, [x19, #NODE_OFF_IMM]
+    bl  .Ladd_fixup
+    ldrb w2, [x19, #NODE_OFF_AUX]
+    mov w0, #0
+    movk w0, #0x5400, lsl #16       // B.cond #0 (patched)
+    orr w0, w0, w2
+    bl  .Lemit32
+    b   .Ln_done
+
+    // --- OP_MUX_CMP_IMM: CMP in2, #imm12; CSEL Rd, in0, in1, cc ---
+.Ln_mux_cmp_imm:
+    cmp w21, #OP_MUX_CMP_IMM
+    b.ne .Ln_done
+    ldrh w0, [x19, #NODE_OFF_IN0]   // true_val
+    mov w1, #16
+    bl  .Lload_wire
+    mov w23, w0
+    ldrh w0, [x19, #NODE_OFF_IN1]   // false_val
+    mov w1, #17
+    bl  .Lload_wire
+    mov w24, w0
+    ldrh w0, [x19, #NODE_OFF_IN2]   // cmp lhs
+    mov w1, #0
+    bl  .Lload_wire
+    mov w2, w0
+    ldr w3, [x19, #NODE_OFF_IMM]
+    and w3, w3, #0xFFF
+    // CMP lhs, #imm12
+    mov w0, #0x001F
+    movk w0, #0xF100, lsl #16
+    orr w0, w0, w2, lsl #5
+    orr w0, w0, w3, lsl #10
+    bl  .Lemit32
+    mov x0, x19
+    bl  .Lget_dst_reg
+    mov w22, w0
+    ldrb w3, [x19, #NODE_OFF_AUX]   // cc
+    mov w0, #0
+    movk w0, #0x9A80, lsl #16       // CSEL Rd, true_reg, false_reg, cc
+    orr w0, w0, w22
+    orr w0, w0, w23, lsl #5
+    orr w0, w0, w24, lsl #16
+    orr w0, w0, w3, lsl #12
+    bl  .Lemit32
+    mov x0, x19
+    mov w1, w22
+    bl  .Lstore_dst
 
 .Ln_done:
     ldp x23, x24, [sp, #48]
