@@ -1,13 +1,13 @@
 # PyFabric
 
-**An 84 KB (stripped), FPGA-inspired, direct-to-ARM64 Python compiler written in pure ARM64 assembly.**
+**A 100 KB (stripped), FPGA-inspired, direct-to-ARM64 Python compiler written in pure ARM64 assembly.**
 
 Zero C compiler. Zero LLVM. Zero Python runtime. Just `/usr/bin/as`, `/usr/bin/ld`, and bare-metal AArch64 machine code flashed straight into executable JIT memory in **~30–60 microseconds**.
 
 <p align="center">
-  <img src="docs/render.png" alt="320x200 3D scene raytraced in 35.9 ms by PyFabric" width="480" />
+  <img src="docs/render.png" alt="320x200 3D scene raytraced in 9.3 ms (f64+FMA) by PyFabric" width="480" />
   <br />
-  <em>320×200 reflective 3D scene (3 spheres, checkered floor, hard shadows, Blinn-Phong specular, 1-bounce reflections) compiled from <a href="examples/raytracer.py">examples/raytracer.py</a> in <strong>464 µs</strong> and rendered in <strong>35.9 ms</strong> by PyFabric.</em>
+  <em>320×200 reflective 3D scene (3 spheres, checkered floor, hard shadows, Blinn-Phong specular, 1-bounce reflections) in IEEE-754 <code>f64</code> + hardware FMA — compiled in <strong>232 µs</strong> and traced in <strong>9.3 ms</strong> (<a href="examples/raytracer.py">examples/raytracer.py</a>) or <strong>16.1 ms</strong> in 100% unmodified OOP Python with <code>class Vec3</code>, operator overloading &amp; <code>import math</code> (<a href="examples/raytracer_oop.py">examples/raytracer_oop.py</a>).</em>
 </p>
 
 ---
@@ -51,7 +51,7 @@ Measured on **Apple Silicon (`arm64-apple-darwin`)** against **CPython 3.15.2** 
 
 ## Three Ways to Use PyFabric
 
-### 1. Embeddable 87 KB Micro-JIT (`libpyfabric` + `@pyfabric.jit` + Zero-Copy NumPy / C ABI)
+### 1. Embeddable 103 KB Micro-JIT (`libpyfabric` + `@pyfabric.jit` + Zero-Copy NumPy / C ABI)
 Compile Python numeric kernels directly into live ARM64 `MAP_JIT` memory **in-process in ~15–50 µs** — zero C compiler, zero LLVM, zero disk I/O, and zero-copy access to NumPy / C pointers (`: ptr` for `int64_t*`, `: fptr` for `double*`):
 
 ```python
@@ -84,7 +84,7 @@ verilator --lint-only --top-module poly_mac accel.v
 
 ### 3. Standalone CLI, `--bounds-check`, & Bare-Metal ARM64 EL1 Kernel (`--bare-metal`)
 ```sh
-# 1. Assemble & link both `pyfabric` (84 KB stripped) and `libpyfabric.dylib`/`.so` (87 KB stripped)
+# 1. Assemble & link both `pyfabric` (100 KB stripped) and `libpyfabric.dylib`/`.so` (103 KB stripped)
 make
 
 # 2. Run inline Python directly on bare-metal ARM64 (add --bounds-check for safe BRAM indexing)
@@ -96,9 +96,10 @@ make
 ./pyfabric --disasm -e "print(10 * 5 + 2)"
 
 # 4. Run the complex showcase examples
-./pyfabric --stats examples/sudoku_dlx.py  # Knuth Dancing Links (DLX) + Forcing Chains (<1 ms on Arto Inkala 2012!)
-./pyfabric --stats examples/sudoku.py      # Bitmask MRV backtracking Sudoku solver
-./pyfabric --stats examples/raytracer.py   # Renders 320x200 examples/render.ppm + ASCII preview in 35.9 ms
+./pyfabric --stats examples/sudoku_dlx.py     # Knuth Dancing Links (DLX) + Forcing Chains (<1 ms on Arto Inkala 2012!)
+./pyfabric --stats examples/sudoku.py         # Bitmask MRV backtracking Sudoku solver
+./pyfabric --stats examples/raytracer.py      # Renders 320x200 f64+FMA examples/render.ppm + ASCII preview
+./pyfabric --stats examples/raytracer_oop.py  # 100% CPython-compatible OOP Vec3/Sphere f64 raytracer (20x faster than CPython!)
 
 # 5. Compile & boot a 7.1 KB bare-metal ARM64 OS kernel written in pure Python!
 ./pyfabric --bare-metal --stats -o examples/pyos.bin examples/pyos.py
@@ -133,16 +134,16 @@ python3 bench/benchmark_vs_c.py
 - **Types**: 64-bit signed integers (`int`), IEEE-754 double-precision `float` (`f64` with `: float` / `-> float` annotations and automatic `int`→`float` promotion), raw external C/NumPy pointers (`: ptr` for `int64_t*`, `: fptr` for `double*`), booleans (`True`/`False`), hex/bin literals (`0x..`, `0b..`, `1_000_000`), and string literals in `print()` / file paths.
 - **Operators**: `+`, `-`, `*`, `/` (true float div), `//` & `%` (exact branchless Python floor div/mod), `&`, `|`, `^`, `~`, `<<`, `>>`, comparisons (including chained `0 <= x < 10`), short-circuit `and`/`or`, `not`, and all augmented assignments (`+=`, `-=`, etc.).
 - **Control Flow**: `if`/`elif`/`else` (automatic branchless `MUX` for pure assignments), ternary `a if c else b`, `while`, `for i in range(...)` (1/2/3 args, negative & dynamic steps), `break`, `continue`, `pass`.
-- **Functions & State**: `def` IP Cores (up to 8 args, forward & mutual recursion, automatic O(1) tail-call optimization), module-level global Flip-Flops (implicit read + `global x` write).
-- **BRAM Arrays**: `[0] * N`, `[0.0] * N`, `[a, b, c]`, `arr[i]`, `arr[i] = v`, negative indexing `arr[-1]`, `len(arr)`.
-- **Built-ins & I/O Pins**: `print(...)`, `abs()`, `min()`, `max()`, `len()`, `int()`, `float()`, `bool()`, `sqrt()`, `put_char()`, `write_bytes()`, `read_file()`, `write_file()`, `read_stdin()`, `arg_count()`, `arg_int()`.
+- **Functions, Classes & State**: `def` IP Cores (up to 8 args, forward & mutual recursion, automatic O(1) tail-call optimization, **zero-allocation multi-value register returns** `return r, g, b` + parallel tuple unpacking `a, b = b, a`), static-layout **`class`** definitions (`__init__`, methods, nested object fields, and `__add__`/`__sub__`/`__mul__`/`__neg__` operator overloading), `import math` (`math.sqrt`, `math.fabs`, `math.floor`), and module-level global Flip-Flops.
+- **BRAM Arrays**: `[0] * N`, `[0.0] * N`, `[a, b, c]`, lists of objects `[Sphere(...), ...]`, `arr[i]`, `arr[i] = v`, negative indexing `arr[-1]`, `len(arr)`.
+- **Built-ins & I/O Pins**: `print(...)`, `abs()`, `min()`, `max()`, `len()`, `int()`, `float()`, `bool()`, `sqrt()`, `math.sqrt()`, `math.fabs()`, `math.floor()`, `put_char()`, `write_bytes()`, `read_file()`, `write_file()`, `read_stdin()`, `arg_count()`, `arg_int()`.
 - **Bare-Metal Hardware Intrinsics (`--bare-metal -o kernel.bin`)**: `peek8/32/64(addr)`, `poke8/32/64(addr, val)`, `current_el()`, `timer_ticks()`, `timer_freq()`, `wfi()`, `poweroff()` (PSCI `SYSTEM_OFF`).
 
 **Intentionally Out of Scope (Not CPython):**
 - Arbitrary-precision BigInts (integers wrap at signed 64-bit)
-- Dynamic strings/dicts/sets/tuples, `.append()`/slicing, classes, closures, `try`/`except`, and `import` stdlib
+- Dynamic strings/dicts/sets, `.append()`/slicing, inheritance/closures, `try`/`except`, and stdlib imports beyond `import math`
 - Runtime array bounds checks are opt-in via `--bounds-check` (off by default for C-like speed; catches out-of-bounds reads/writes with `IndexError` when enabled — see [docs/risks.md](docs/risks.md))
-- Unsupported Python keywords (`import`, `from`, `class`, `try`, `except`, `with`, `lambda`, `yield`, `raise`, `assert`, `del`, `async`, `await`) are rejected immediately with line-numbered errors
+- Unsupported Python keywords (`from`, `try`, `except`, `with`, `lambda`, `yield`, `raise`, `assert`, `del`, `async`, `await`) and non-`math` imports are rejected immediately with line-numbered errors
 
 ---
 

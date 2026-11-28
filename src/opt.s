@@ -667,6 +667,8 @@ _opt_netlist:
     ldrb w7, [x6, #NODE_OFF_OP]
     cmp w7, #OP_CMP
     b.eq .Lp2_fuse_brcmp
+    cmp w7, #OP_FCMP
+    b.eq .Lp2_fuse_brfcmp
     cmp w7, #OP_CMP_IMM
     b.ne .Lp2_new_bb
     // OP_BR_CMP_IMM: in0 = cmp.in0, next = cmp.imm (u12), aux = cc (inverted for BRZ), imm = label
@@ -695,6 +697,21 @@ _opt_netlist:
     eor w10, w10, #1
 .Lp2_bc_go:
     mov w11, #OP_BR_CMP
+    strb w11, [x2, #NODE_OFF_OP]
+    strb w10, [x2, #NODE_OFF_AUX]
+    strh w8,  [x2, #NODE_OFF_IN0]
+    strh w9,  [x2, #NODE_OFF_IN1]
+    b   .Lp2_new_bb
+
+.Lp2_fuse_brfcmp:
+    ldrh w8, [x6, #NODE_OFF_IN0]
+    ldrh w9, [x6, #NODE_OFF_IN1]
+    ldrb w10, [x6, #NODE_OFF_AUX]
+    cmp w3, #OP_BRZ
+    b.ne .Lp2_bfc_go
+    eor w10, w10, #1
+.Lp2_bfc_go:
+    mov w11, #OP_BR_FCMP
     strb w11, [x2, #NODE_OFF_OP]
     strb w10, [x2, #NODE_OFF_AUX]
     strh w8,  [x2, #NODE_OFF_IN0]

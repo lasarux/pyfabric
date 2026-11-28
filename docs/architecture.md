@@ -18,7 +18,7 @@ flowchart LR
 
 | File | Responsibility |
 | :--- | :--- |
-| [src/defs.inc](file:///Users/lasarux/ai/projects/python/src/defs.inc) | Token IDs, 83 netlist opcodes (`OP_NOP`..`OP_MUX_CMP_IMM`), 16-byte struct offsets, Phase 2 capacities (64K nodes / 256 MB BRAM), bare-metal RAM layout, and dual-OS Darwin/Linux macros. |
+| [src/defs.inc](file:///Users/lasarux/ai/projects/python/src/defs.inc) | Token IDs, 90 netlist opcodes (`OP_NOP`..`OP_BR_FCMP`), 16-byte struct offsets, Phase 2 capacities (64K nodes / 256 MB BRAM), bare-metal RAM layout, and dual-OS Darwin/Linux macros. |
 | [src/main.s](file:///Users/lasarux/ai/projects/python/src/main.s) | CLI parser (`--netlist`, `--disasm`, `--stats`, `--bare-metal -o`, `-e`, plus script arg forwarding), file/inline loader, nanosecond telemetry, kernel binary writer, netlist & bitstream dumpers. |
 | [src/runtime.s](file:///Users/lasarux/ai/projects/python/src/runtime.s) | Dual-OS JIT fabric setup (`MAP_JIT` + `pthread_jit_write_protect_np` on macOS; `mmap` + `mprotect` + bare-metal `dc cvau`/`ic ivau` on Linux AArch64), 256 MB BRAM bump-allocator with 128-bit NEON `stp q0, q0` fill, `mach_absolute_time`/`clock_gettime` timer, float parse/print, line-numbered error diagnostics, and file/stdin/CLI I/O pins. |
 | [src/bm_stub.s](file:///Users/lasarux/ai/projects/python/src/bm_stub.s) | Position-independent bare-metal ARM64 boot image blob: 64-byte standard `"ARM\x64"` boot header, EL1 FP/SIMD enable (`CPACR_EL1`), 8 MB kernel stack, PL011 UART0 (`0x09000000`) serial driver, bare-metal BRAM bump allocator, and PSCI `SYSTEM_OFF` shutdown. |

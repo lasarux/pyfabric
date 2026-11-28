@@ -99,6 +99,8 @@ _pnr_allocate:
     b.eq .Llu_is_call
     cmp w5, #OP_BRAM_ALLOC
     b.eq .Llu_is_call
+    cmp w5, #OP_OBJ_ALLOC
+    b.eq .Llu_is_call
     cmp w5, #OP_IO_PRINT_FLOAT
     b.eq .Llu_is_call
     cmp w5, #OP_IO_PUT_CHAR
@@ -180,6 +182,12 @@ _pnr_allocate:
     b.eq .Lalloc_next
     cmp w4, #OP_BR_CMP_IMM
     b.eq .Lalloc_next               // fused branches produce no wire!
+    cmp w4, #OP_OBJ_ST
+    b.eq .Lalloc_next
+    cmp w4, #OP_RET_MULTI
+    b.eq .Lalloc_next
+    cmp w4, #OP_BR_FCMP
+    b.eq .Lalloc_next
 
 .Lalloc_val:
     ldr w28, [x23, x26, lsl #2]     // end_use = last_use[i]

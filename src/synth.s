@@ -32,19 +32,57 @@ _synth_program:
     str xzr, [x0]
     ADRP_ADDR x0, _s_num_globals
     str xzr, [x0]
+    ADRP_ADDR x0, _s_num_classes
+    str xzr, [x0]
     ADRP_ADDR x0, _s_last_arr_flt
     str xzr, [x0]
+    mov x1, #-1
+    ADRP_ADDR x0, _s_last_arr_cls
+    str x1, [x0]
+    ADRP_ADDR x0, _s_last_id_ecls
+    str x1, [x0]
+    ADRP_ADDR x0, _s_last_call_core
+    str x1, [x0]
 
-    // Clear global type flags
+    // Clear global type & class flags
     ADRP_ADDR x1, _s_glob_float
     ADRP_ADDR x2, _s_glob_elem_flt
+    ADRP_ADDR x4, _s_glob_cls
+    ADRP_ADDR x5, _s_glob_elem_cls
+    mov w6, #-1
     mov x3, #0
 .Lclr_glob_t:
     strb wzr, [x1, x3]
     strb wzr, [x2, x3]
+    strb w6,  [x4, x3]
+    strb w6,  [x5, x3]
     add x3, x3, #1
     cmp x3, #MAX_GLOBALS
     b.lt .Lclr_glob_t
+
+    // Clear core side tables (_s_core_owner_cls, _s_core_ret_cls, _s_core_ret_fmask, _s_core_pcls, _s_core_ret_lcls)
+    ADRP_ADDR x1, _s_core_owner_cls
+    ADRP_ADDR x2, _s_core_ret_cls
+    ADRP_ADDR x4, _s_core_ret_fmask
+    mov x3, #0
+.Lclr_core_t:
+    str w6,  [x1, x3, lsl #2]
+    str w6,  [x2, x3, lsl #2]
+    str wzr, [x4, x3, lsl #2]
+    add x3, x3, #1
+    cmp x3, #MAX_CORES
+    b.lt .Lclr_core_t
+
+    ADRP_ADDR x1, _s_core_pcls
+    ADRP_ADDR x2, _s_core_ret_lcls
+    mov x3, #0
+    mov x4, #(MAX_CORES * 8)
+.Lclr_core_b:
+    strb w6, [x1, x3]
+    strb w6, [x2, x3]
+    add x3, x3, #1
+    cmp x3, x4
+    b.lt .Lclr_core_b
 
     // Register Core 0 = "__main__"
     ADRP_ADDR x19, _g_cores
@@ -59,12 +97,66 @@ _synth_program:
     str wzr, [x19, #CORE_OFF_PFPTR_MSK]
     mov x20, #1                     // core_count = 1
 
-    // --- Pass A: Pre-scan top-level `def` headers (with : float / -> float annotations!) ---
+    // --- Pass A0: Pre-register all top-level `class Name:` names (enables forward & self-refs!) ---
     ADRP_ADDR x21, _g_tokens
     ADRP_ADDR x0, _g_tok_count
     ldr x22, [x0]
+    mov x1, #0
+    mov x2, #0
+.Lps_cls0_loop:
+    cmp x1, x22
+    b.ge .Lps_cls0_done
+    lsl x3, x1, #4
+    ldrh w4, [x21, x3]
+    cmp w4, #TOK_INDENT
+    b.ne .Lps_c0_ded
+    add x2, x2, #1
+    b   .Lps_c0_next
+.Lps_c0_ded:
+    cmp w4, #TOK_DEDENT
+    b.ne .Lps_c0_chk
+    sub x2, x2, #1
+    b   .Lps_c0_next
+.Lps_c0_chk:
+    cbnz x2, .Lps_c0_next
+    cmp w4, #TOK_KW_CLASS
+    b.ne .Lps_c0_next
+    add x5, x1, #1
+    cmp x5, x22
+    b.ge .Lps_c0_next
+    add x6, x21, x5, lsl #4
+    ldr x0, [x6, #TOK_OFF_VAL]      // class name_ptr
+    ldrh w7, [x6, #TOK_OFF_LEN]     // class name_len
+    ADRP_ADDR x8, _s_num_classes
+    ldr x9, [x8]
+    cmp x9, #MAX_CLASSES
+    b.ge .Lps_c0_next
+    add x10, x9, #1
+    str x10, [x8]
+    mov x10, #CLASS_SIZE
+    mul x10, x9, x10
+    ADRP_ADDR x11, _s_classes
+    add x11, x11, x10
+    str x0,  [x11, #0]              // name_ptr
+    str w7,  [x11, #8]              // name_len
+    str wzr, [x11, #12]             // num_fields = 0
+    mov w12, #-1
+    str w12, [x11, #16]             // init_core_id = -1
+    str w12, [x11, #312]            // dunder_add = -1
+    str w12, [x11, #316]            // dunder_sub = -1
+    str w12, [x11, #320]            // dunder_mul = -1
+    str w12, [x11, #324]            // dunder_neg = -1
+.Lps_c0_next:
+    add x1, x1, #1
+    b   .Lps_cls0_loop
+.Lps_cls0_done:
+
+    // --- Pass A1: Pre-scan top-level `def` & `class` method headers + `__init__` fields ---
     mov x1, #0                      // tok idx
     mov x2, #0                      // indent depth
+    mov x3, #-1
+    ADRP_ADDR x0, _s_ps_cur_cls
+    str x3, [x0]
 .Lprescan_loop:
     cmp x1, x22
     b.ge .Lprescan_done
@@ -76,30 +168,71 @@ _synth_program:
     b   .Lps_next
 .Lps_chk_dedent:
     cmp w4, #TOK_DEDENT
-    b.ne .Lps_chk_def
+    b.ne .Lps_chk_class
     sub x2, x2, #1
+    cbnz x2, .Lps_next
+    mov x5, #-1
+    ADRP_ADDR x6, _s_ps_cur_cls
+    str x5, [x6]                    // exited class body
+    b   .Lps_next
+.Lps_chk_class:
+    cbnz x2, .Lps_chk_def
+    cmp w4, #TOK_KW_CLASS
+    b.ne .Lps_chk_def
+    // Entering class body: look up class id and record in _s_ps_cur_cls
+    add x5, x1, #1
+    add x6, x21, x5, lsl #4
+    stp x1, x2, [sp, #-16]!
+    ldr x0, [x6, #TOK_OFF_VAL]
+    ldrh w1, [x6, #TOK_OFF_LEN]
+    bl  .Llookup_class
+    ADRP_ADDR x6, _s_ps_cur_cls
+    str x0, [x6]
+    ldp x1, x2, [sp], #16
     b   .Lps_next
 .Lps_chk_def:
-    cbnz x2, .Lps_next              // only top-level defs
+    // Accept `def` at indent==0 (top-level) OR indent==1 inside a `class`!
     cmp w4, #TOK_KW_DEF
     b.ne .Lps_next
+    cbz x2, .Lps_def_ok
+    cmp x2, #1
+    b.ne .Lps_next
+    ADRP_ADDR x5, _s_ps_cur_cls
+    ldr x5, [x5]
+    cmp x5, #0
+    b.lt .Lps_next
+.Lps_def_ok:
 
     // Bounds check MAX_CORES
     cmp x20, #MAX_CORES
     b.ge .Lerr_too_many_cores
 
-    // Record def token index in _s_core_tok_idx[x20]
+    // Record def token index in _s_core_tok_idx[x20] and owner_cls
     ADRP_ADDR x5, _s_core_tok_idx
     str w1, [x5, x20, lsl #2]
+    mov x5, #-1
+    cbz x2, .Lps_set_owner
+    ADRP_ADDR x6, _s_ps_cur_cls
+    ldr x5, [x6]
+.Lps_set_owner:
+    ADRP_ADDR x6, _s_core_owner_cls
+    str w5, [x6, x20, lsl #2]
+    // If inside a class, param 0 (`self`) automatically has class = owner_cls!
+    cmp x5, #0
+    b.lt .Lps_read_fn_nm
+    lsl x6, x20, #3
+    ADRP_ADDR x7, _s_core_pcls
+    strb w5, [x7, x6]
 
-    // Next token is function name
+.Lps_read_fn_nm:
+    // Next token is function/method name
     add x6, x1, #1
     lsl x7, x6, #4
     add x7, x21, x7
     ldr x8, [x7, #TOK_OFF_VAL]      // name_ptr
     ldrh w9, [x7, #TOK_OFF_LEN]     // name_len
 
-    // Count parameters & parse optional `: float` / `: ptr` / `: fptr` annotations inside '(' ... ')'
+    // Count parameters & parse optional `: float` / `: ptr` / `: fptr` / `: ClassName` annotations
     add x6, x6, #2                  // skip name and '('
     mov w10, #0                     // nparams = 0
     mov w13, #0                     // param_float_mask = 0
@@ -122,74 +255,47 @@ _synth_program:
     ldrh w11, [x21, x7]
     cmp w11, #TOK_COLON
     b.ne .Lps_param_inc
-    // Peek type name at x14
+    // Parse type token at x14 via .Lparse_type_tok -> x0=kind (0..4), x1=cid
     lsl x7, x14, #4
-    add x7, x21, x7
-    ldrh w11, [x7, #TOK_OFF_KIND]
-    cmp w11, #TOK_IDENT
-    b.ne .Lps_param_skip_ann
-    // Check if type == "float"
+    add x0, x21, x7
     stp x1, x2, [sp, #-64]!
     stp x6, x8, [sp, #16]
     stp x9, x10, [sp, #32]
     stp x13, x14, [sp, #48]
-    stp x7, xzr, [sp, #-16]!
-    ldr x0, [x7, #TOK_OFF_VAL]
-    ldrh w1, [x7, #TOK_OFF_LEN]
-    ADRP_ADDR x2, _str_bi_float
-    mov x3, #5
-    bl  _rt_streq
-    cbnz x0, .Lps_ann_is_flt
-    // Check if type == "ptr"
-    ldr x7, [sp, #0]
-    ldr x0, [x7, #TOK_OFF_VAL]
-    ldrh w1, [x7, #TOK_OFF_LEN]
-    ADRP_ADDR x2, _str_ty_ptr
-    mov x3, #3
-    bl  _rt_streq
-    cbnz x0, .Lps_ann_is_ptr
-    // Check if type == "fptr"
-    ldr x7, [sp, #0]
-    ldr x0, [x7, #TOK_OFF_VAL]
-    ldrh w1, [x7, #TOK_OFF_LEN]
-    ADRP_ADDR x2, _str_ty_fptr
-    mov x3, #4
-    bl  _rt_streq
-    cbnz x0, .Lps_ann_is_fptr
-    mov x0, #0
-    b   .Lps_ann_rest
-.Lps_ann_is_flt:
-    mov x0, #1
-    b   .Lps_ann_rest
-.Lps_ann_is_ptr:
-    mov x0, #2
-    b   .Lps_ann_rest
-.Lps_ann_is_fptr:
-    mov x0, #3
-.Lps_ann_rest:
-    ldp x7, xzr, [sp], #16
+    bl  .Lparse_type_tok            // x0 = kind, x1 = cid
+    mov x15, x1                     // save cid in x15
     ldp x13, x14, [sp, #48]
     ldp x9, x10, [sp, #32]
     ldp x6, x8, [sp, #16]
     ldp x1, x2, [sp], #64
     cbz x0, .Lps_param_skip_ann
-    mov w15, #1
-    lsl w15, w15, w10
+    cmp x0, #4
+    b.eq .Lps_ann_set_cls
+    mov w11, #1
+    lsl w11, w11, w10
     cmp x0, #1
     b.ne .Lps_ann_set_ptr
-    orr w13, w13, w15               // set bit nparams in param_float_mask
+    orr w13, w13, w11               // float param
     b   .Lps_param_skip_ann
 .Lps_ann_set_ptr:
-    ldr x11, [sp, #0]
-    orr x11, x11, x15
-    str x11, [sp, #0]               // set bit in param_ptr_mask
+    ldr x12, [sp, #0]
+    orr x12, x12, x11
+    str x12, [sp, #0]
     cmp x0, #3
     b.ne .Lps_param_skip_ann
-    ldr x11, [sp, #8]
-    orr x11, x11, x15
-    str x11, [sp, #8]               // set bit in param_fptr_mask
+    ldr x12, [sp, #8]
+    orr x12, x12, x11
+    str x12, [sp, #8]
+    b   .Lps_param_skip_ann
+.Lps_ann_set_cls:
+    cmp w10, #8
+    b.ge .Lps_param_skip_ann
+    lsl x11, x20, #3
+    add x11, x11, w10, uxtw
+    ADRP_ADDR x12, _s_core_pcls
+    strb w15, [x12, x11]            // param w10 has class cid (x15)
 .Lps_param_skip_ann:
-    mov x6, x14                     // advance past type ident
+    mov x6, x14                     // advance past type token
 .Lps_param_inc:
     add w10, w10, #1
 .Lps_param_next:
@@ -197,7 +303,7 @@ _synth_program:
     b   .Lps_param_loop
 
 .Lps_param_done:
-    // Check optional `-> float` return annotation right after ')'
+    // Parse optional `-> float` / `-> ClassName` / `-> tuple[t0, t1, ...]` right after ')'
     mov w14, #0                     // ret_is_float = 0
     add x6, x6, #1                  // token after ')'
     add x15, x6, #1
@@ -207,23 +313,108 @@ _synth_program:
     ldrh w11, [x21, x7]
     cmp w11, #TOK_ARROW
     b.ne .Lps_store_core
-    lsl x7, x15, #4
-    add x7, x21, x7
+
+    // Check `tuple[...]`
+    add x7, x21, x15, lsl #4
     ldrh w11, [x7, #TOK_OFF_KIND]
     cmp w11, #TOK_IDENT
-    b.ne .Lps_store_core
+    b.ne .Lps_ret_single
+    stp x1, x2, [sp, #-64]!
+    stp x6, x8, [sp, #16]
+    stp x9, x10, [sp, #32]
+    stp x13, x15, [sp, #48]
+    ldr x0, [x7, #TOK_OFF_VAL]
+    ldrh w1, [x7, #TOK_OFF_LEN]
+    ADRP_ADDR x2, _str_ty_tuple
+    mov x3, #5
+    bl  _rt_streq
+    ldp x13, x15, [sp, #48]
+    ldp x9, x10, [sp, #32]
+    ldp x6, x8, [sp, #16]
+    ldp x1, x2, [sp], #64
+    cbz x0, .Lps_ret_single
+
+    // Parse `tuple[t0, t1, ...]` lanes 0..7!
+    add x6, x15, #2                 // skip 'tuple' and '['
+    mov w11, #0                     // lane = 0
+    mov w12, #0                     // ret_fmask = 0
+.Lps_tup_loop:
+    cmp x6, x22
+    b.ge .Lps_tup_done
+    add x7, x21, x6, lsl #4
+    ldrh w15, [x7, #TOK_OFF_KIND]
+    cmp w15, #TOK_RBRACK
+    b.eq .Lps_tup_done
+    cmp w15, #TOK_COMMA
+    b.ne .Lps_tup_elem
+    add x6, x6, #1
+    b   .Lps_tup_loop
+.Lps_tup_elem:
+    stp x1, x2, [sp, #-64]!
+    stp x6, x8, [sp, #16]
+    stp x9, x10, [sp, #32]
+    stp x11, x12, [sp, #48]
+    stp x13, xzr, [sp, #-16]!
+    mov x0, x7
+    bl  .Lparse_type_tok            // x0 = kind, x1 = cid
+    mov x15, x1
+    ldp x13, xzr, [sp], #16
+    ldp x11, x12, [sp, #48]
+    ldp x9, x10, [sp, #32]
+    ldp x6, x8, [sp, #16]
+    ldp x1, x2, [sp], #64
+    cmp w11, #8
+    b.ge .Lps_tup_next
+    cmp x0, #1
+    b.ne .Lps_tup_cls
+    mov w7, #1
+    lsl w7, w7, w11
+    orr w12, w12, w7
+    b   .Lps_tup_next
+.Lps_tup_cls:
+    cmp x0, #4
+    b.ne .Lps_tup_next
+    lsl x7, x20, #3
+    add x7, x7, w11, uxtw
+    ADRP_ADDR x14, _s_core_ret_lcls
+    strb w15, [x14, x7]
+    cbnz w11, .Lps_tup_next
+    ADRP_ADDR x14, _s_core_ret_cls
+    str w15, [x14, x20, lsl #2]
+.Lps_tup_next:
+    add w11, w11, #1
+    add x6, x6, #1
+    b   .Lps_tup_loop
+.Lps_tup_done:
+    ADRP_ADDR x7, _s_core_ret_fmask
+    str w12, [x7, x20, lsl #2]
+    and w14, w12, #1                // ret_is_float = lane 0 float bit
+    b   .Lps_store_core
+
+.Lps_ret_single:
+    add x0, x21, x15, lsl #4
     stp x1, x2, [sp, #-48]!
     stp x8, x9, [sp, #16]
     stp x10, x13, [sp, #32]
-    ldr x0, [x7, #TOK_OFF_VAL]
-    ldrh w1, [x7, #TOK_OFF_LEN]
-    ADRP_ADDR x2, _str_bi_float
-    mov x3, #5
-    bl  _rt_streq
+    bl  .Lparse_type_tok            // x0 = kind, x1 = cid
+    mov x15, x1
     ldp x10, x13, [sp, #32]
     ldp x8, x9, [sp, #16]
     ldp x1, x2, [sp], #48
-    mov w14, w0
+    cmp x0, #1
+    b.ne .Lps_ret_chk_cls
+    mov w14, #1
+    ADRP_ADDR x7, _s_core_ret_fmask
+    str w14, [x7, x20, lsl #2]
+    b   .Lps_store_core
+.Lps_ret_chk_cls:
+    cmp x0, #4
+    b.ne .Lps_store_core
+    ADRP_ADDR x7, _s_core_ret_cls
+    str w15, [x7, x20, lsl #2]
+    lsl x7, x20, #3
+    ADRP_ADDR x11, _s_core_ret_lcls
+    strb w15, [x11, x7]
 
 .Lps_store_core:
     // Pop saved (param_ptr_mask, param_fptr_mask)
@@ -239,6 +430,26 @@ _synth_program:
     str w14, [x12, #CORE_OFF_RET_FLT]
     str w15, [x12, #CORE_OFF_PPTR_MSK]
     str w16, [x12, #CORE_OFF_PFPTR_MSK]
+
+    // If this core belongs to a class, hook __init__ / dunders & pre-scan fields!
+    ADRP_ADDR x7, _s_core_owner_cls
+    ldr w11, [x7, x20, lsl #2]
+    cmp w11, #0
+    b.lt .Lps_inc_core
+    stp x1, x2, [sp, #-48]!
+    stp x8, x9, [sp, #16]
+    stp x11, x20, [sp, #32]
+    mov x0, x11                     // cid
+    mov x1, x20                     // core_id
+    mov x2, x8                      // method name_ptr
+    mov x3, x9                      // method name_len
+    ldr x4, [sp, #0]                // def tok idx (x1)
+    bl  .Lregister_class_method
+    ldp x11, x20, [sp, #32]
+    ldp x8, x9, [sp, #16]
+    ldp x1, x2, [sp], #48
+
+.Lps_inc_core:
     add x20, x20, #1
 
 .Lps_next:
@@ -268,7 +479,10 @@ _synth_program:
     b   .Lmain_stmt_loop
 .Lmain_chk_def:
     cmp w0, #TOK_KW_DEF
+    b.eq .Lmain_skip_blk
+    cmp w0, #TOK_KW_CLASS
     b.ne .Lmain_parse_stmt
+.Lmain_skip_blk:
     bl  .Lskip_def_block
     b   .Lmain_stmt_loop
 .Lmain_parse_stmt:
@@ -548,13 +762,23 @@ _synth_program:
     and w3, w3, #1
     ADRP_ADDR x4, _s_var_elem_flt
     strb w3, [x4, x0]
+    // Mark param class ID from _s_core_pcls[core_id*8 + param_idx]
+    cmp x20, #8
+    b.ge .Ldef_p_inc
+    lsl x3, x19, #3
+    add x3, x3, x20
+    ADRP_ADDR x4, _s_core_pcls
+    ldrsb w3, [x4, x3]
+    ADRP_ADDR x4, _s_var_cls
+    strb w3, [x4, x0]
+.Ldef_p_inc:
     add x20, x20, #1
     // Skip optional `: type` annotation
     bl  .Lpeek_kind
     cmp w0, #TOK_COLON
     b.ne .Ldef_param_comma
     bl  .Ladvance                   // ':'
-    bl  .Ladvance                   // type ident
+    bl  .Ladvance                   // type ident or str
 .Ldef_param_comma:
     bl  .Lpeek_kind
     cmp w0, #TOK_COMMA
@@ -565,12 +789,19 @@ _synth_program:
 .Ldef_params_done:
     mov x0, #TOK_RPAREN
     bl  .Lexpect
-    // Skip optional `-> type` return annotation
+    // Skip optional `-> type` (including `-> tuple[t0, t1, ...]`) until ':'
     bl  .Lpeek_kind
     cmp w0, #TOK_ARROW
     b.ne .Ldef_colon
     bl  .Ladvance                   // '->'
-    bl  .Ladvance                   // return type ident
+.Ldef_skip_ret:
+    bl  .Lpeek_kind
+    cmp w0, #TOK_COLON
+    b.eq .Ldef_colon
+    cmp w0, #TOK_EOF
+    b.eq .Ldef_colon
+    bl  .Ladvance
+    b   .Ldef_skip_ret
 .Ldef_colon:
     mov x0, #TOK_COLON
     bl  .Lexpect
@@ -671,8 +902,11 @@ _synth_program:
     ADRP_ADDR x8, _s_var_float
     ADRP_ADDR x9, _s_var_elem_flt
     ADRP_ADDR x10, _s_var_is_ptr
+    ADRP_ADDR x11, _s_var_cls
+    ADRP_ADDR x12, _s_var_elem_cls
     mov x6, #0
     mov w7, #WIRE_NONE
+    mov w13, #-1
 .Lbc_clr:
     strh w7, [x1, x6, lsl #1]
     strb wzr, [x2, x6]
@@ -682,6 +916,8 @@ _synth_program:
     strb wzr, [x8, x6]
     strb wzr, [x9, x6]
     strb wzr, [x10, x6]
+    strb w13, [x11, x6]
+    strb w13, [x12, x6]
     add x6, x6, #1
     cmp x6, #MAX_LOCALS
     b.lt .Lbc_clr
@@ -785,6 +1021,11 @@ _synth_program:
 .Llc_loop:
     cmp x22, x21
     b.ge .Llc_none
+    // Skip class methods (owner_cls >= 0) when looking up top-level functions
+    ADRP_ADDR x3, _s_core_owner_cls
+    ldr w2, [x3, x22, lsl #2]
+    cmp w2, #0
+    b.ge .Llc_next
     mov x2, #CORE_SIZE
     mul x2, x22, x2
     ADRP_ADDR x3, _g_cores
@@ -795,6 +1036,7 @@ _synth_program:
     mov x1, x20
     bl  _rt_streq
     cbnz x0, .Llc_found
+.Llc_next:
     add x22, x22, #1
     b   .Llc_loop
 .Llc_found:
@@ -998,6 +1240,10 @@ _synth_program:
     ldrb w3, [x2, x22]
     ADRP_ADDR x2, _s_last_id_ptr
     str x3, [x2]
+    ADRP_ADDR x2, _s_var_elem_cls
+    ldrsb w3, [x2, x22]
+    ADRP_ADDR x2, _s_last_id_ecls
+    str x3, [x2]
     ADRP_ADDR x2, _s_var_elem_flt
     ldrb w1, [x2, x22]
     b   .Lri_ret
@@ -1008,6 +1254,10 @@ _synth_program:
     mov x22, x0                     // gslot
     ADRP_ADDR x2, _s_last_id_ptr
     str xzr, [x2]
+    ADRP_ADDR x2, _s_glob_elem_cls
+    ldrsb w3, [x2, x22]
+    ADRP_ADDR x2, _s_last_id_ecls
+    str x3, [x2]
     mov x1, #FLAG_LIVE              // keep global reads ordered wrt global writes/calls
     ADRP_ADDR x2, _s_glob_float
     ldrb w3, [x2, x22]
@@ -1021,6 +1271,11 @@ _synth_program:
     mov x5, #WIRE_NONE
     mov x6, x22
     bl  .Lemit_node
+    // Propagate global's class ID onto emitted wire!
+    ADRP_ADDR x2, _s_glob_cls
+    ldrsb w3, [x2, x22]
+    ADRP_ADDR x2, _s_wire_cls
+    strb w3, [x2, w0, uxtw]
     ADRP_ADDR x2, _s_glob_elem_flt
     ldrb w1, [x2, x22]
 .Lri_ret:
@@ -1052,7 +1307,7 @@ _synth_program:
     cbz w3, .Lwi_local              // in def without `global x`: writes local!
 
 .Lwi_global:
-    // Track float & elem_float metadata on global
+    // Track float, class, elem_float & elem_class metadata on global
     ADRP_ADDR x4, _g_nodes
     add x4, x4, w21, uxtw #4
     ldrb w5, [x4, #NODE_OFF_FLAGS]
@@ -1060,12 +1315,20 @@ _synth_program:
     cset w6, ne
     ADRP_ADDR x2, _s_glob_float
     strb w6, [x2, x22]
+    ADRP_ADDR x2, _s_wire_cls
+    ldrsb w6, [x2, w21, uxtw]
+    ADRP_ADDR x2, _s_glob_cls
+    strb w6, [x2, x22]
     ldrb w5, [x4, #NODE_OFF_OP]
     cmp w5, #OP_BRAM_ALLOC
     b.ne .Lwi_g_emit
     ADRP_ADDR x2, _s_last_arr_flt
     ldr x6, [x2]
     ADRP_ADDR x2, _s_glob_elem_flt
+    strb w6, [x2, x22]
+    ADRP_ADDR x2, _s_last_arr_cls
+    ldr x6, [x2]
+    ADRP_ADDR x2, _s_glob_elem_cls
     strb w6, [x2, x22]
 .Lwi_g_emit:
     mov x0, #OP_GLOB_WR
@@ -1126,6 +1389,11 @@ _synth_program:
     mov x5, #WIRE_NONE
     mov x6, x19
     bl  .Lemit_node
+    // Propagate local Flip-Flop's class ID onto emitted wire!
+    ADRP_ADDR x2, _s_var_cls
+    ldrsb w3, [x2, x19]
+    ADRP_ADDR x2, _s_wire_cls
+    strb w3, [x2, w0, uxtw]
     ADRP_ADDR x1, _s_var_wire
     strh w0, [x1, x19, lsl #1]
 .Lrv_done:
@@ -1156,12 +1424,20 @@ _synth_program:
     cset w7, ne
     ADRP_ADDR x2, _s_var_float
     strb w7, [x2, x0]
+    ADRP_ADDR x2, _s_wire_cls
+    ldrsb w7, [x2, w1, uxtw]
+    ADRP_ADDR x2, _s_var_cls
+    strb w7, [x2, x0]
     ldrb w6, [x4, #NODE_OFF_OP]
     cmp w6, #OP_BRAM_ALLOC
     b.ne .Lwv_done
     ADRP_ADDR x2, _s_last_arr_flt
     ldr x7, [x2]
     ADRP_ADDR x2, _s_var_elem_flt
+    strb w7, [x2, x0]
+    ADRP_ADDR x2, _s_last_arr_cls
+    ldr x7, [x2]
+    ADRP_ADDR x2, _s_var_elem_cls
     strb w7, [x2, x0]
 .Lwv_done:
     ret
@@ -1312,6 +1588,10 @@ _synth_program:
     strh w5, [x12, #NODE_OFF_IN2]
     strh wzr, [x12, #NODE_OFF_NEXT]
     str  w6, [x12, #NODE_OFF_IMM]
+    // Initialize wire class ID to -1 (non-object)
+    ADRP_ADDR x12, _s_wire_cls
+    mov w13, #-1
+    strb w13, [x12, x10]
     mov w0, w10
     ret
 .Len_oom:
@@ -1398,10 +1678,31 @@ _synth_program:
     b   .Lst_done
 .Lst_pass:
     cmp w0, #TOK_KW_PASS
-    b.ne .Lst_global
+    b.ne .Lst_import
     bl  .Ladvance
     bl  .Lconsume_nl
     b   .Lst_done
+.Lst_import:
+    cmp w0, #TOK_KW_IMPORT
+    b.ne .Lst_global
+    bl  .Ladvance                   // consume 'import'
+    mov x0, #TOK_IDENT
+    bl  .Lexpect                    // module name token
+    ldr w19, [x0, #TOK_OFF_LINE]    // save exact line number for error reporting
+    ldr x1, [x0, #TOK_OFF_VAL]
+    ldrh w2, [x0, #TOK_OFF_LEN]
+    mov x0, x1
+    mov x1, x2
+    ADRP_ADDR x2, _str_mod_math
+    mov x3, #4
+    bl  _rt_streq
+    cbz x0, .Lst_bad_import
+    bl  .Lconsume_nl
+    b   .Lst_done
+.Lst_bad_import:
+    ADRP_ADDR x0, _str_err_import
+    mov x1, x19
+    bl  _rt_die_line
 .Lst_global:
     cmp w0, #TOK_KW_GLOBAL
     b.ne .Lst_return
@@ -1509,6 +1810,22 @@ _synth_program:
     b   .Lst_done
 
 .Lst_chk_assign:
+    // Check `a, b, ... = ...` (parallel tuple assign or multi-return unpack!)
+    cmp w0, #TOK_COMMA
+    b.eq .Lst_multi_assign
+    // Check `obj.field = expr`
+    cmp w0, #TOK_DOT
+    b.ne .Lst_chk_var_eq
+    mov x0, #2
+    bl  .Lpeek_kind_at
+    cmp w0, #TOK_IDENT
+    b.ne .Lst_expr_stmt
+    mov x0, #3
+    bl  .Lpeek_kind_at
+    cmp w0, #TOK_ASSIGN
+    b.ne .Lst_expr_stmt
+    b   .Lst_attr_store
+.Lst_chk_var_eq:
     // Check `ident = expr` or `ident op= expr`
     cmp w0, #TOK_ASSIGN
     b.eq .Lst_var_assign
@@ -1643,6 +1960,208 @@ _synth_program:
     mov x0, x19
     mov x1, x20
     bl  .Lwrite_ident
+    bl  .Lconsume_nl
+    b   .Lst_done
+
+// Attribute store: `obj.field = expr` -> OP_OBJ_ST(obj, val, field_idx * 8)
+.Lst_attr_store:
+    stp x21, x22, [sp, #-32]!
+    stp x23, x24, [sp, #16]
+    bl  .Ladvance                   // obj ident
+    ldr x1, [x0, #TOK_OFF_VAL]
+    ldrh w2, [x0, #TOK_OFF_LEN]
+    mov x0, x1
+    mov x1, x2
+    bl  .Lread_ident                // w0 = w_obj
+    mov w19, w0
+    bl  .Ladvance                   // '.'
+    bl  .Ladvance                   // field ident
+    ldr x20, [x0, #TOK_OFF_VAL]     // field_ptr
+    ldrh w21, [x0, #TOK_OFF_LEN]    // field_len
+    bl  .Ladvance                   // '='
+    bl  .Lparse_expr                // w0 = rhs wire
+    mov w22, w0
+
+    ADRP_ADDR x1, _s_wire_cls
+    ldrsb w23, [x1, w19, uxtw]      // cid
+    cmp w23, #0
+    b.lt .Lst_as_err
+    mov x0, x23
+    mov x1, x20
+    mov x2, x21
+    bl  .Lfind_or_add_field
+    mov x24, x0                     // fidx
+    mov x1, #CLASS_SIZE
+    mul x1, x23, x1
+    ADRP_ADDR x2, _s_classes
+    add x2, x2, x1                  // class_ptr
+    // Auto-promote rhs to float if field_is_flt[fidx] == 1; else record field type if unset!
+    add x3, x2, #280
+    ldrb w4, [x3, x24]
+    cbz w4, .Lst_as_chk_inf
+    mov w0, w22
+    bl  .Lpromote_to_float
+    mov w22, w0
+    b   .Lst_as_emit
+.Lst_as_chk_inf:
+    mov w0, w22
+    bl  .Lis_float_wire
+    cbz w0, .Lst_as_chk_cls
+    mov x1, #CLASS_SIZE
+    mul x1, x23, x1
+    ADRP_ADDR x2, _s_classes
+    add x2, x2, x1
+    add x3, x2, #280
+    mov w4, #1
+    strb w4, [x3, x24]
+    b   .Lst_as_emit
+.Lst_as_chk_cls:
+    ADRP_ADDR x1, _s_wire_cls
+    ldrsb w4, [x1, w22, uxtw]
+    cmp w4, #0
+    b.lt .Lst_as_emit
+    mov x1, #CLASS_SIZE
+    mul x1, x23, x1
+    ADRP_ADDR x2, _s_classes
+    add x2, x2, x1
+    add x3, x2, #296
+    strb w4, [x3, x24]
+.Lst_as_emit:
+    mov x0, #OP_OBJ_ST
+    mov x1, #FLAG_LIVE
+    mov x2, #0
+    mov w3, w19                     // in0 = obj_ptr
+    mov w4, w22                     // in1 = val
+    mov x5, #WIRE_NONE
+    lsl x6, x24, #3                 // imm = fidx * 8
+    bl  .Lemit_node
+    ldp x23, x24, [sp, #16]
+    ldp x21, x22, [sp], #32
+    bl  .Lconsume_nl
+    b   .Lst_done
+.Lst_as_err:
+    ldp x23, x24, [sp, #16]
+    ldp x21, x22, [sp], #32
+    ADRP_ADDR x0, _str_err_attr
+    bl  .Ldie_at_cur_tok
+
+// Multi-target assignment:
+//   Case A: `a, b, c = e0, e1, e2`  (parallel tuple assign, handles `a, b = b, a`!)
+//   Case B: `a, b, c = func(...)`   (zero-alloc multi-register return via OP_RET_LANE!)
+.Lst_multi_assign:
+    stp x21, x22, [sp, #-32]!
+    stp x23, x24, [sp, #16]
+    // Stack layout: [sp+0..63] name_ptrs[8], [sp+64..127] name_lens[8], [sp+128..191] rhs_wires[8]
+    sub sp, sp, #192
+    mov x19, #0                     // ntargets = 0
+.Lma_lhs:
+    cmp x19, #8
+    b.ge .Lma_eq
+    mov x0, #TOK_IDENT
+    bl  .Lexpect
+    ldr x1, [x0, #TOK_OFF_VAL]
+    ldrh w2, [x0, #TOK_OFF_LEN]
+    str x1, [sp, x19, lsl #3]
+    add x3, sp, #64
+    str x2, [x3, x19, lsl #3]
+    add x19, x19, #1
+    bl  .Lpeek_kind
+    cmp w0, #TOK_COMMA
+    b.ne .Lma_eq
+    bl  .Ladvance
+    b   .Lma_lhs
+.Lma_eq:
+    mov x0, #TOK_ASSIGN
+    bl  .Lexpect
+
+    // Parse first RHS expr (reset _s_last_call_core so we know if it was a multi-return call!)
+    mov x1, #-1
+    ADRP_ADDR x0, _s_last_call_core
+    str x1, [x0]
+    bl  .Lparse_expr
+    add x3, sp, #128
+    str x0, [x3, #0]                // rhs_wires[0]
+
+    bl  .Lpeek_kind
+    cmp w0, #TOK_COMMA
+    b.ne .Lma_call_unpack
+
+    // Case A: parallel tuple assignment `a, b, ... = e0, e1, ...`
+    mov x20, #1
+.Lma_rhs_lp:
+    bl  .Lpeek_kind
+    cmp w0, #TOK_COMMA
+    b.ne .Lma_store_all
+    bl  .Ladvance
+    cmp x20, #8
+    b.ge .Lma_store_all
+    bl  .Lparse_expr
+    add x3, sp, #128
+    str x0, [x3, x20, lsl #3]
+    add x20, x20, #1
+    b   .Lma_rhs_lp
+
+.Lma_call_unpack:
+    // Case B: multi-return call unpacking -> emit OP_RET_LANE(1..ntargets-1)
+    ADRP_ADDR x0, _s_last_call_core
+    ldr x21, [x0]                   // callee core_id (or -1)
+    mov w22, #0                     // ret_fmask
+    cmp x21, #0
+    b.lt .Lma_lanes
+    ADRP_ADDR x0, _s_core_ret_fmask
+    ldr w22, [x0, x21, lsl #2]
+.Lma_lanes:
+    mov x20, #1
+.Lma_lane_lp:
+    cmp x20, x19
+    b.ge .Lma_store_all
+    mov x0, #OP_RET_LANE
+    mov x1, #FLAG_LIVE
+    lsr w2, w22, w20
+    tst w2, #1
+    b.eq .Lma_lane_em
+    orr x1, x1, #FLAG_FLOAT
+.Lma_lane_em:
+    mov x2, x20                     // aux = lane index (1..7)
+    mov x3, #WIRE_NONE
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+    mov w23, w0
+    // Propagate return-lane class ID if callee annotated `-> tuple[..., Vec3, ...]`!
+    cmp x21, #0
+    b.lt .Lma_lane_st
+    lsl x1, x21, #3
+    add x1, x1, x20
+    ADRP_ADDR x2, _s_core_ret_lcls
+    ldrsb w24, [x2, x1]
+    ADRP_ADDR x2, _s_wire_cls
+    strb w24, [x2, w23, uxtw]
+.Lma_lane_st:
+    add x3, sp, #128
+    str x23, [x3, x20, lsl #3]
+    add x20, x20, #1
+    b   .Lma_lane_lp
+
+.Lma_store_all:
+    mov x20, #0
+.Lma_wr_lp:
+    cmp x20, x19
+    b.ge .Lma_done
+    ldr x0, [sp, x20, lsl #3]       // name_ptr
+    add x3, sp, #64
+    ldr x1, [x3, x20, lsl #3]       // name_len
+    add x3, sp, #128
+    ldr x2, [x3, x20, lsl #3]       // wire_id
+    bl  .Lwrite_ident
+    add x20, x20, #1
+    b   .Lma_wr_lp
+
+.Lma_done:
+    add sp, sp, #192
+    ldp x23, x24, [sp, #16]
+    ldp x21, x22, [sp], #32
     bl  .Lconsume_nl
     b   .Lst_done
 
@@ -2025,8 +2544,13 @@ _synth_program:
     b   .Lret_emit
 .Lret_normal:
     bl  .Lparse_expr
-    // If enclosing IP Core has `-> float`, promote return wire to float!
     mov w19, w0
+    // Check for multi-value return: `return e0, e1, ...` (up to 8 register lanes x0..x7!)
+    bl  .Lpeek_kind
+    cmp w0, #TOK_COMMA
+    b.eq .Lret_multi_vals
+
+    // Single-value return: if enclosing IP Core has `-> float`, promote return wire to float!
     ADRP_ADDR x1, _s_cur_core
     ldr x1, [x1]
     mov x2, #CORE_SIZE
@@ -2037,6 +2561,64 @@ _synth_program:
     mov w0, w19
     cbz w4, .Lret_emit
     bl  .Lpromote_to_float
+    b   .Lret_emit
+
+.Lret_multi_vals:
+    sub sp, sp, #64                 // ret_wires[8]
+    ADRP_ADDR x1, _s_cur_core
+    ldr x20, [x1]
+    ADRP_ADDR x1, _s_core_ret_fmask
+    ldr w22, [x1, x20, lsl #2]      // ret_fmask
+    mov w0, w19
+    tst w22, #1
+    b.eq .Lrm_st0
+    bl  .Lpromote_to_float
+.Lrm_st0:
+    str x0, [sp, #0]
+    mov x21, #1                     // nret = 1
+.Lrm_loop:
+    bl  .Lpeek_kind
+    cmp w0, #TOK_COMMA
+    b.ne .Lrm_emit
+    bl  .Ladvance                   // consume ','
+    cmp x21, #8
+    b.ge .Lrm_emit
+    bl  .Lparse_expr
+    lsr w2, w22, w21
+    tst w2, #1
+    b.eq .Lrm_st_k
+    bl  .Lpromote_to_float
+.Lrm_st_k:
+    str x0, [sp, x21, lsl #3]
+    add x21, x21, #1
+    b   .Lrm_loop
+.Lrm_emit:
+    mov x20, #0
+.Lrm_arg_lp:
+    cmp x20, x21
+    b.ge .Lrm_go
+    ldr x3, [sp, x20, lsl #3]
+    mov x0, #OP_ARG
+    mov x1, #FLAG_LIVE
+    mov x2, x20                     // lane 0..7 -> x0..x7
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+    add x20, x20, #1
+    b   .Lrm_arg_lp
+.Lrm_go:
+    add sp, sp, #64
+    mov x0, #OP_RET_MULTI
+    mov x1, #FLAG_LIVE
+    mov x2, x21                     // aux = nret
+    mov x3, #WIRE_NONE
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+    bl  .Lconsume_nl
+    b   .Lret_done
 .Lret_emit:
     mov w3, w0
     mov x0, #OP_RET
@@ -3527,6 +4109,33 @@ _synth_program:
     bl  .Ladvance
     bl  .Lparse_mul
     stp x0, xzr, [sp, #-16]!        // save rhs
+    // Check class operator overloading (__add__ / __sub__)!
+    ADRP_ADDR x1, _s_wire_cls
+    ldrsb w2, [x1, w19, uxtw]
+    cmp w2, #0
+    b.lt .Lpadd_scalar
+    mov x3, #CLASS_SIZE
+    mul x3, x2, x3
+    ADRP_ADDR x4, _s_classes
+    add x4, x4, x3
+    cmp x20, #OP_ADD
+    b.eq .Lpadd_d_add
+    ldr w5, [x4, #316]              // dunder_sub
+    b   .Lpadd_d_chk
+.Lpadd_d_add:
+    ldr w5, [x4, #312]              // dunder_add
+.Lpadd_d_chk:
+    cmp w5, #0
+    b.lt .Lpadd_scalar
+    // Emit dunder call: OP_ARG(0, lhs), OP_ARG(1, rhs), OP_CORE_CALL(dunder)
+    ldp x4, xzr, [sp], #16          // rhs
+    mov w0, w19                     // lhs
+    mov w1, w4                      // rhs
+    mov w2, w5                      // core_id
+    bl  .Lemit_dunder_bin
+    mov w19, w0
+    b   .Lpadd_loop
+.Lpadd_scalar:
     mov w0, w19
     bl  .Lis_float_wire
     mov w9, w0
@@ -3590,6 +4199,28 @@ _synth_program:
     bl  .Ladvance
     bl  .Lparse_unary
     stp x0, xzr, [sp, #-16]!        // save rhs
+    // Check class operator overloading (__mul__) when op == OP_MUL!
+    cmp x20, #OP_MUL
+    b.ne .Lpmul_scalar
+    ADRP_ADDR x1, _s_wire_cls
+    ldrsb w2, [x1, w19, uxtw]
+    cmp w2, #0
+    b.lt .Lpmul_scalar
+    mov x3, #CLASS_SIZE
+    mul x3, x2, x3
+    ADRP_ADDR x4, _s_classes
+    add x4, x4, x3
+    ldr w5, [x4, #320]              // dunder_mul
+    cmp w5, #0
+    b.lt .Lpmul_scalar
+    ldp x4, xzr, [sp], #16
+    mov w0, w19
+    mov w1, w4
+    mov w2, w5
+    bl  .Lemit_dunder_bin
+    mov w19, w0
+    b   .Lpmul_loop
+.Lpmul_scalar:
     cmp x20, #OP_FDIV
     b.eq .Lpmul_flt
     cmp x20, #OP_MUL
@@ -3667,6 +4298,43 @@ _synth_program:
     ldp x29, x30, [sp], #16
     ret
 .Lpun_emit_neg:
+    // Check class __neg__ dunder!
+    ADRP_ADDR x1, _s_wire_cls
+    ldrsb w2, [x1, w3, uxtw]
+    cmp w2, #0
+    b.lt .Lpun_neg_scalar
+    mov x4, #CLASS_SIZE
+    mul x4, x2, x4
+    ADRP_ADDR x5, _s_classes
+    add x5, x5, x4
+    ldr w5, [x5, #324]              // dunder_neg
+    cmp w5, #0
+    b.lt .Lpun_neg_scalar
+    stp x5, xzr, [sp, #-16]!
+    mov x0, #OP_ARG
+    mov x1, #FLAG_LIVE
+    mov x2, #0
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+    ldp x6, xzr, [sp], #16          // core_id
+    mov x0, #OP_CORE_CALL
+    mov x1, #FLAG_LIVE
+    mov x2, #1
+    mov x3, #WIRE_NONE
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    stp x6, xzr, [sp, #-16]!
+    bl  .Lemit_node
+    ldp x6, xzr, [sp], #16
+    ADRP_ADDR x1, _s_core_ret_cls
+    ldr w2, [x1, x6, lsl #2]
+    ADRP_ADDR x1, _s_wire_cls
+    strb w2, [x1, w0, uxtw]
+    ldp x29, x30, [sp], #16
+    ret
+.Lpun_neg_scalar:
     tst w6, #FLAG_FLOAT
     b.ne .Lpun_fneg
     mov x0, #OP_NEG
@@ -3710,26 +4378,37 @@ _synth_program:
     ldp x29, x30, [sp], #16
     ret
 
-// Postfix subscript: primary ( '[' expr ']' )*
+// Postfix: primary ( '[' expr ']' | '.' attr | '.' method '(' args ')' )*
 .Lparse_postfix:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [sp, #16]
     stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
     ADRP_ADDR x0, _s_last_id_eflt
     str xzr, [x0]
     ADRP_ADDR x0, _s_last_id_ptr
     str xzr, [x0]
+    mov x1, #-1
+    ADRP_ADDR x0, _s_last_id_ecls
+    str x1, [x0]
     bl  .Lparse_primary
     mov w19, w0
     ADRP_ADDR x0, _s_last_id_eflt
     ldr x21, [x0]                   // 1 if array elements are float
     ADRP_ADDR x0, _s_last_id_ptr
     ldr x22, [x0]                   // 1 if raw external C/NumPy pointer
+    ADRP_ADDR x0, _s_last_id_ecls
+    ldr x23, [x0]                   // elem class ID (-1 if not object list)
 .Lpp_loop:
     bl  .Lpeek_kind
     cmp w0, #TOK_LBRACK
-    b.ne .Lpp_done
+    b.eq .Lpp_sub
+    cmp w0, #TOK_DOT
+    b.eq .Lpp_dot
+    b   .Lpp_done
+
+.Lpp_sub:
     bl  .Ladvance
     bl  .Lparse_expr
     mov w20, w0                     // idx wire
@@ -3755,14 +4434,166 @@ _synth_program:
     mov x6, #0
     bl  .Lemit_node
     mov w19, w0
+    // Propagate list element class ID (e.g. `sp = SPHERES[i]` -> Sphere!)
+    cmp x23, #0
+    b.lt .Lpp_sub_clr
+    ADRP_ADDR x1, _s_wire_cls
+    strb w23, [x1, w19, uxtw]
+.Lpp_sub_clr:
     mov x21, #0
     mov x22, #0
+    mov x23, #-1
     b   .Lpp_loop
+
+.Lpp_dot:
+    bl  .Ladvance                   // consume '.'
+    mov x0, #TOK_IDENT
+    bl  .Lexpect                    // attr / method name token
+    ldr x20, [x0, #TOK_OFF_VAL]     // attr_ptr
+    ldrh w24, [x0, #TOK_OFF_LEN]    // attr_len
+    ADRP_ADDR x1, _s_wire_cls
+    ldrsb w21, [x1, w19, uxtw]      // obj class ID
+    cmp w21, #0
+    b.lt .Lpp_bad_attr
+
+    bl  .Lpeek_kind
+    cmp w0, #TOK_LPAREN
+    b.eq .Lpp_method_call
+
+    // Field load: `obj.field` -> 1-insn OP_OBJ_LD(w19, fidx * 8)
+    mov x0, x21
+    mov x1, x20
+    mov x2, x24
+    bl  .Llookup_field
+    cmp x0, #0
+    b.lt .Lpp_bad_attr
+    mov x22, x0                     // field_idx
+    mov x1, #CLASS_SIZE
+    mul x1, x21, x1
+    ADRP_ADDR x2, _s_classes
+    add x2, x2, x1                  // class_ptr
+    add x3, x2, #280
+    ldrb w4, [x3, x22]              // field_is_flt
+    add x3, x2, #296
+    ldrsb w24, [x3, x22]            // field_cls (-1 or nested class ID)
+    mov x0, #OP_OBJ_LD
+    mov x1, #FLAG_LIVE
+    cbz w4, .Lpp_fld_emit
+    orr x1, x1, #FLAG_FLOAT
+.Lpp_fld_emit:
+    mov x2, #0
+    mov w3, w19                     // in0 = obj_ptr
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    lsl x6, x22, #3                 // imm = field_idx * 8
+    bl  .Lemit_node
+    mov w19, w0
+    ADRP_ADDR x1, _s_wire_cls
+    strb w24, [x1, w19, uxtw]       // propagate nested object class (e.g. sp.c -> Vec3!)
+    mov x21, #0
+    mov x22, #0
+    mov x23, #-1
+    b   .Lpp_loop
+
+.Lpp_method_call:
+    bl  .Ladvance                   // consume '('
+    mov x0, x21                     // cid
+    mov x1, x20                     // method ptr
+    mov x2, x24                     // method len
+    bl  .Llookup_method
+    cmp x0, #0
+    b.lt .Lpp_bad_attr
+    mov x20, x0                     // target method core_id
+
+    // Collect args 1..7 onto stack [sp-64], with arg 0 = w19 (self)!
+    sub sp, sp, #64
+    str x19, [sp, #0]
+    mov x22, #1                     // nargs = 1 (self)
+.Lpp_mc_loop:
+    bl  .Lpeek_kind
+    cmp w0, #TOK_RPAREN
+    b.eq .Lpp_mc_done
+    cmp x22, #8
+    b.ge .Lpp_bad_attr
+    bl  .Lparse_expr
+    // Auto-promote float arg if method param expects float
+    mov w24, w0
+    mov x1, #CORE_SIZE
+    mul x1, x20, x1
+    ADRP_ADDR x2, _g_cores
+    add x2, x2, x1
+    ldr w3, [x2, #CORE_OFF_PFLT_MSK]
+    lsr w3, w3, w22
+    tst w3, #1
+    mov w0, w24
+    b.eq .Lpp_mc_st
+    bl  .Lpromote_to_float
+.Lpp_mc_st:
+    str x0, [sp, x22, lsl #3]
+    add x22, x22, #1
+    bl  .Lpeek_kind
+    cmp w0, #TOK_COMMA
+    b.ne .Lpp_mc_loop
+    bl  .Ladvance
+    b   .Lpp_mc_loop
+.Lpp_mc_done:
+    mov x0, #TOK_RPAREN
+    bl  .Lexpect
+    // Emit OP_ARG 0..nargs-1
+    mov x24, #0
+.Lpp_mc_emit_a:
+    cmp x24, x22
+    b.ge .Lpp_mc_call
+    ldr x3, [sp, x24, lsl #3]
+    mov x0, #OP_ARG
+    mov x1, #FLAG_LIVE
+    mov x2, x24
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+    add x24, x24, #1
+    b   .Lpp_mc_emit_a
+.Lpp_mc_call:
+    add sp, sp, #64
+    mov x1, #CORE_SIZE
+    mul x1, x20, x1
+    ADRP_ADDR x2, _g_cores
+    add x2, x2, x1
+    ldr w3, [x2, #CORE_OFF_RET_FLT]
+    mov x1, #FLAG_LIVE
+    cbz w3, .Lpp_mc_go
+    orr x1, x1, #FLAG_FLOAT
+.Lpp_mc_go:
+    mov x0, #OP_CORE_CALL
+    mov x2, x22
+    mov x3, #WIRE_NONE
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, x20
+    bl  .Lemit_node
+    mov w19, w0
+    ADRP_ADDR x1, _s_last_call_core
+    str x20, [x1]
+    ADRP_ADDR x1, _s_core_ret_cls
+    ldr w2, [x1, x20, lsl #2]
+    ADRP_ADDR x1, _s_wire_cls
+    strb w2, [x1, w19, uxtw]
+    mov x21, #0
+    mov x22, #0
+    mov x23, #-1
+    b   .Lpp_loop
+
+.Lpp_bad_attr:
+    ADRP_ADDR x0, _str_err_attr
+    bl  .Ldie_at_cur_tok
+
 .Lpp_done:
     mov w0, w19
+    ldp x23, x24, [sp, #48]
     ldp x21, x22, [sp, #32]
     ldp x19, x20, [sp, #16]
-    ldp x29, x30, [sp], #48
+    ldp x29, x30, [sp], #64
     ret
 
 // Primary: INT, True, False, (expr), [list] / [v]*N, builtin/user call, ident
@@ -3861,8 +4692,12 @@ _synth_program:
     mov x0, #TOK_RBRACK
     bl  .Lexpect
 
-    // Track whether first element is float (propagates to BRAM elem_is_float!)
+    // Track whether first element is float or a class instance!
     ldr x0, [sp, #0]
+    ADRP_ADDR x1, _s_wire_cls
+    ldrsb w2, [x1, w0, uxtw]
+    ADRP_ADDR x1, _s_last_arr_cls
+    str x2, [x1]
     bl  .Lis_float_wire
     ADRP_ADDR x1, _s_last_arr_flt
     str x0, [x1]
@@ -3940,7 +4775,69 @@ _synth_program:
     bl  .Lpeek_kind
     cmp w0, #TOK_LPAREN
     b.eq .Lprim_call
+    // Check `math.sqrt(x)` / `math.fabs(x)` / `math.floor(x)`!
+    cmp w0, #TOK_DOT
+    b.ne .Lprim_var_rd
+    mov x0, x19
+    mov x1, x20
+    ADRP_ADDR x2, _str_mod_math
+    mov x3, #4
+    bl  _rt_streq
+    cbz x0, .Lprim_var_rd
+    bl  .Ladvance                   // consume '.'
+    mov x0, #TOK_IDENT
+    bl  .Lexpect
+    ldr x19, [x0, #TOK_OFF_VAL]
+    ldrh w20, [x0, #TOK_OFF_LEN]
+    mov x0, #TOK_LPAREN
+    bl  .Lexpect
+    bl  .Lparse_expr
+    bl  .Lpromote_to_float
+    mov w21, w0
+    mov x0, #TOK_RPAREN
+    bl  .Lexpect
+    // Dispatch math.sqrt / math.fabs / math.floor
+    mov x0, x19
+    mov x1, x20
+    ADRP_ADDR x2, _str_bi_sqrt
+    mov x3, #4
+    bl  _rt_streq
+    cbnz x0, .Lmath_sqrt
+    mov x0, x19
+    mov x1, x20
+    ADRP_ADDR x2, _str_math_fabs
+    mov x3, #4
+    bl  _rt_streq
+    cbnz x0, .Lmath_fabs
+    mov x0, x19
+    mov x1, x20
+    ADRP_ADDR x2, _str_math_floor
+    mov x3, #5
+    bl  _rt_streq
+    cbnz x0, .Lmath_floor
+    ADRP_ADDR x0, _str_err_attr
+    bl  .Ldie_at_cur_tok
+.Lmath_sqrt:
+    mov x0, #OP_FSQRT
+    mov x1, #(FLAG_PURE | FLAG_FLOAT)
+    b   .Lmath_emit
+.Lmath_fabs:
+    mov x0, #OP_FABS
+    mov x1, #(FLAG_PURE | FLAG_FLOAT)
+    b   .Lmath_emit
+.Lmath_floor:
+    mov x0, #OP_FFLOOR
+    mov x1, #FLAG_PURE
+.Lmath_emit:
+    mov x2, #0
+    mov w3, w21
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+    b   .Lprim_done
 
+.Lprim_var_rd:
     // Variable read (unified local + module-global!)
     mov x0, x19
     mov x1, x20
@@ -4597,6 +5494,13 @@ _synth_program:
     b   .Lprim_done
 
 .Lcall_user_core:
+    // First check if `ClassName(...)` constructor call!
+    mov x0, x19
+    mov x1, x20
+    bl  .Llookup_class
+    cmp x0, #0
+    b.ge .Lcall_ctor
+
     mov x0, x19
     mov x1, x20
     bl  .Llookup_core
@@ -4672,6 +5576,118 @@ _synth_program:
     mov x5, #WIRE_NONE
     mov x6, x19                     // core_id
     bl  .Lemit_node
+    ADRP_ADDR x1, _s_last_call_core
+    str x19, [x1]
+    ADRP_ADDR x1, _s_core_ret_cls
+    ldr w2, [x1, x19, lsl #2]
+    ADRP_ADDR x1, _s_wire_cls
+    strb w2, [x1, w0, uxtw]
+    b   .Lprim_done
+
+// Class constructor: `ClassName(a0, a1, ...)` -> OP_OBJ_ALLOC + __init__(self, a0, ...)
+.Lcall_ctor:
+    mov x19, x0                     // cid
+    mov x1, #CLASS_SIZE
+    mul x1, x19, x1
+    ADRP_ADDR x2, _s_classes
+    add x2, x2, x1
+    ldr w20, [x2, #16]              // init_core_id
+    ldr w3,  [x2, #12]              // num_fields
+    lsl w3, w3, #3
+    add w3, w3, #15
+    and w3, w3, #~15                // 16-byte aligned size
+    cmp w3, #16
+    mov w4, #16
+    csel w3, w4, w3, lt
+
+    // Parse constructor arguments (up to 7, since param 0 is self)
+    sub sp, sp, #80                 // [sp+0..55] args, [sp+64] alloc_size
+    str x3, [sp, #64]
+    mov x21, #0                     // user nargs (0..7)
+.Lctor_args:
+    bl  .Lpeek_kind
+    cmp w0, #TOK_RPAREN
+    b.eq .Lctor_args_done
+    cmp x21, #7
+    b.ge .Lcall_too_many_args
+    bl  .Lparse_expr
+    mov w22, w0
+    cmp w20, #0
+    b.lt .Lctor_arg_st
+    // Auto-promote float arg for __init__ param (x21 + 1)!
+    mov x1, #CORE_SIZE
+    mul x1, x20, x1
+    ADRP_ADDR x2, _g_cores
+    add x2, x2, x1
+    ldr w3, [x2, #CORE_OFF_PFLT_MSK]
+    add x4, x21, #1
+    lsr w3, w3, w4
+    tst w3, #1
+    mov w0, w22
+    b.eq .Lctor_arg_st
+    bl  .Lpromote_to_float
+.Lctor_arg_st:
+    str x0, [sp, x21, lsl #3]
+    add x21, x21, #1
+    bl  .Lpeek_kind
+    cmp w0, #TOK_COMMA
+    b.ne .Lctor_args
+    bl  .Ladvance
+    b   .Lctor_args
+.Lctor_args_done:
+    mov x0, #TOK_RPAREN
+    bl  .Lexpect
+
+    // Allocate object in BRAM scratchpad (5-insn bump allocator!)
+    ldr x6, [sp, #64]               // aligned byte size
+    mov x0, #OP_OBJ_ALLOC
+    mov x1, #FLAG_LIVE
+    mov x2, #0
+    mov x3, #WIRE_NONE
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    bl  .Lemit_node
+    mov w22, w0                     // w_obj
+    ADRP_ADDR x1, _s_wire_cls
+    strb w19, [x1, w22, uxtw]
+
+    cmp w20, #0
+    b.lt .Lctor_done
+    // Emit OP_ARG(0, w_obj) and OP_ARG(1..n, args), then OP_CORE_CALL(init_core_id)
+    mov x0, #OP_ARG
+    mov x1, #FLAG_LIVE
+    mov x2, #0
+    mov w3, w22
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+    mov x19, #0
+.Lctor_emit_a:
+    cmp x19, x21
+    b.ge .Lctor_call
+    ldr x3, [sp, x19, lsl #3]
+    mov x0, #OP_ARG
+    mov x1, #FLAG_LIVE
+    add x2, x19, #1
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+    add x19, x19, #1
+    b   .Lctor_emit_a
+.Lctor_call:
+    mov x0, #OP_CORE_CALL
+    mov x1, #FLAG_LIVE
+    add x2, x21, #1                 // nargs = 1 + user_args
+    mov x3, #WIRE_NONE
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, x20                     // init_core_id
+    bl  .Lemit_node
+.Lctor_done:
+    add sp, sp, #80
+    mov w0, w22                     // return w_obj!
     b   .Lprim_done
 
 .Lcall_too_many_args:
@@ -4692,6 +5708,554 @@ _synth_program:
     ret
 
 // ============================================================================
+// Class, Method, Field, Type-Annotation & Operator-Overload Helpers
+// ============================================================================
+
+// .Lemit_dunder_bin(w0 = lhs, w1 = rhs, w2 = core_id) -> w0 = result wire
+.Lemit_dunder_bin:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov w19, w0                     // lhs
+    mov w20, w1                     // rhs
+    mov w21, w2                     // core_id
+
+    // Promote rhs if dunder param 1 expects float!
+    mov x1, #CORE_SIZE
+    mul x1, x21, x1
+    ADRP_ADDR x2, _g_cores
+    add x2, x2, x1
+    ldr w3, [x2, #CORE_OFF_PFLT_MSK]
+    tst w3, #2                      // bit 1 = param 1 (rhs)
+    b.eq .Ledb_args
+    mov w0, w20
+    bl  .Lpromote_to_float
+    mov w20, w0
+.Ledb_args:
+    mov x0, #OP_ARG
+    mov x1, #FLAG_LIVE
+    mov x2, #0
+    mov w3, w19
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+    mov x0, #OP_ARG
+    mov x1, #FLAG_LIVE
+    mov x2, #1
+    mov w3, w20
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, #0
+    bl  .Lemit_node
+
+    mov x1, #CORE_SIZE
+    mul x1, x21, x1
+    ADRP_ADDR x2, _g_cores
+    add x2, x2, x1
+    ldr w3, [x2, #CORE_OFF_RET_FLT]
+    mov x1, #FLAG_LIVE
+    cbz w3, .Ledb_call
+    orr x1, x1, #FLAG_FLOAT
+.Ledb_call:
+    mov x0, #OP_CORE_CALL
+    mov x2, #2
+    mov x3, #WIRE_NONE
+    mov x4, #WIRE_NONE
+    mov x5, #WIRE_NONE
+    mov x6, x21
+    bl  .Lemit_node
+    ADRP_ADDR x1, _s_core_ret_cls
+    ldr w2, [x1, x21, lsl #2]
+    ADRP_ADDR x1, _s_wire_cls
+    strb w2, [x1, w0, uxtw]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// .Llookup_class(x0 = ptr, x1 = len) -> x0 = cid (0..MAX_CLASSES-1) or -1
+.Llookup_class:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    ADRP_ADDR x0, _s_num_classes
+    ldr x21, [x0]
+    mov x22, #0
+.Llcls_lp:
+    cmp x22, x21
+    b.ge .Llcls_no
+    mov x2, #CLASS_SIZE
+    mul x2, x22, x2
+    ADRP_ADDR x3, _s_classes
+    add x3, x3, x2
+    ldr x2, [x3, #0]
+    ldr w3, [x3, #8]
+    mov x0, x19
+    mov x1, x20
+    bl  _rt_streq
+    cbnz x0, .Llcls_yes
+    add x22, x22, #1
+    b   .Llcls_lp
+.Llcls_yes:
+    mov x0, x22
+    b   .Llcls_ret
+.Llcls_no:
+    mov x0, #-1
+.Llcls_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+
+// .Llookup_method(x0 = cid, x1 = name_ptr, x2 = name_len) -> x0 = core_id or -1
+.Llookup_method:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x19, x0                     // cid
+    mov x20, x1                     // ptr
+    mov x21, x2                     // len
+    ADRP_ADDR x0, _g_core_count
+    ldr x22, [x0]
+    mov x23, #1
+.Llm_lp:
+    cmp x23, x22
+    b.ge .Llm_no
+    ADRP_ADDR x0, _s_core_owner_cls
+    ldr w1, [x0, x23, lsl #2]
+    cmp w1, w19
+    b.ne .Llm_next
+    mov x2, #CORE_SIZE
+    mul x2, x23, x2
+    ADRP_ADDR x3, _g_cores
+    add x3, x3, x2
+    ldr x2, [x3, #CORE_OFF_NAME_PTR]
+    ldr w3, [x3, #CORE_OFF_NAME_LEN]
+    mov x0, x20
+    mov x1, x21
+    bl  _rt_streq
+    cbnz x0, .Llm_yes
+.Llm_next:
+    add x23, x23, #1
+    b   .Llm_lp
+.Llm_yes:
+    mov x0, x23
+    b   .Llm_ret
+.Llm_no:
+    mov x0, #-1
+.Llm_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// .Llookup_field(x0 = cid, x1 = ptr, x2 = len) -> x0 = fidx (0..15) or -1
+.Llookup_field:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    mov x3, #CLASS_SIZE
+    mul x3, x0, x3
+    ADRP_ADDR x4, _s_classes
+    add x19, x4, x3                 // class_ptr
+    mov x20, x1                     // ptr
+    mov x21, x2                     // len
+    ldr w22, [x19, #12]             // num_fields
+    mov x23, #0
+.Llf_lp:
+    cmp x23, x22
+    b.ge .Llf_no
+    add x4, x19, #24
+    ldr x2, [x4, x23, lsl #3]
+    add x4, x19, #152
+    ldr x3, [x4, x23, lsl #3]
+    mov x0, x20
+    mov x1, x21
+    bl  _rt_streq
+    cbnz x0, .Llf_yes
+    add x23, x23, #1
+    b   .Llf_lp
+.Llf_yes:
+    mov x0, x23
+    b   .Llf_ret
+.Llf_no:
+    mov x0, #-1
+.Llf_ret:
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #64
+    ret
+
+// .Lfind_or_add_field(x0 = cid, x1 = ptr, x2 = len) -> x0 = fidx (0..15)
+.Lfind_or_add_field:
+    stp x29, x30, [sp, #-48]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    mov x19, x0
+    mov x20, x1
+    mov x21, x2
+    bl  .Llookup_field
+    cmp x0, #0
+    b.ge .Lfoaf_ret
+    mov x3, #CLASS_SIZE
+    mul x3, x19, x3
+    ADRP_ADDR x4, _s_classes
+    add x4, x4, x3
+    ldr w0, [x4, #12]               // fidx = num_fields
+    cmp w0, #MAX_FIELDS
+    b.ge .Lfoaf_full
+    add w5, w0, #1
+    str w5, [x4, #12]
+    add x5, x4, #24
+    str x20, [x5, x0, lsl #3]       // field_ptrs[fidx]
+    add x5, x4, #152
+    str x21, [x5, x0, lsl #3]       // field_lens[fidx]
+    add x5, x4, #280
+    strb wzr, [x5, x0]              // field_is_flt[fidx] = 0
+    add x5, x4, #296
+    mov w6, #-1
+    strb w6, [x5, x0]               // field_cls[fidx] = -1
+.Lfoaf_ret:
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #48
+    ret
+.Lfoaf_full:
+    ADRP_ADDR x0, _str_err_fields
+    bl  _rt_die
+
+// .Lparse_type_tok(x0 = tok_ptr) -> x0 = kind (0=int/other, 1=float, 2=ptr, 3=fptr, 4=class), x1 = cid
+// Supports BOTH plain identifiers (`float`, `ptr`, `fptr`, `Vec3`) AND quoted forward refs (`'Vec3'`)!
+.Lparse_type_tok:
+    stp x29, x30, [sp, #-32]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    ldrh w1, [x0, #TOK_OFF_KIND]
+    cmp w1, #TOK_IDENT
+    b.eq .Lptt_id
+    cmp w1, #TOK_STR
+    b.ne .Lptt_none
+    // String forward-ref `'Vec3'`: ptr = _g_str_pool + val, len = tok.len
+    ldr x2, [x0, #TOK_OFF_VAL]
+    ADRP_ADDR x3, _g_str_pool
+    add x19, x3, x2
+    ldrh w20, [x0, #TOK_OFF_LEN]
+    b   .Lptt_match
+.Lptt_id:
+    ldr x19, [x0, #TOK_OFF_VAL]
+    ldrh w20, [x0, #TOK_OFF_LEN]
+.Lptt_match:
+    mov x0, x19
+    mov x1, x20
+    ADRP_ADDR x2, _str_bi_float
+    mov x3, #5
+    bl  _rt_streq
+    cbnz x0, .Lptt_flt
+    mov x0, x19
+    mov x1, x20
+    ADRP_ADDR x2, _str_ty_ptr
+    mov x3, #3
+    bl  _rt_streq
+    cbnz x0, .Lptt_ptr
+    mov x0, x19
+    mov x1, x20
+    ADRP_ADDR x2, _str_ty_fptr
+    mov x3, #4
+    bl  _rt_streq
+    cbnz x0, .Lptt_fptr
+    mov x0, x19
+    mov x1, x20
+    bl  .Llookup_class
+    cmp x0, #0
+    b.lt .Lptt_none
+    mov x1, x0                      // cid
+    mov x0, #4
+    b   .Lptt_ret
+.Lptt_flt:
+    mov x0, #1
+    mov x1, #-1
+    b   .Lptt_ret
+.Lptt_ptr:
+    mov x0, #2
+    mov x1, #-1
+    b   .Lptt_ret
+.Lptt_fptr:
+    mov x0, #3
+    mov x1, #-1
+    b   .Lptt_ret
+.Lptt_none:
+    mov x0, #0
+    mov x1, #-1
+.Lptt_ret:
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #32
+    ret
+
+// .Lregister_class_method(x0=cid, x1=core_id, x2=name_ptr, x3=name_len, x4=def_tok_idx)
+// Hooks __init__ (and scans `self.f = ...` to pre-register fields!) and __add__/__sub__/__mul__/__neg__!
+.Lregister_class_method:
+    stp x29, x30, [sp, #-80]!
+    mov x29, sp
+    stp x19, x20, [sp, #16]
+    stp x21, x22, [sp, #32]
+    stp x23, x24, [sp, #48]
+    stp x25, x26, [sp, #64]
+    mov x19, x0                     // cid
+    mov x20, x1                     // core_id
+    mov x21, x2                     // name_ptr
+    mov x22, x3                     // name_len
+    mov x23, x4                     // def_tok_idx
+
+    mov x5, #CLASS_SIZE
+    mul x5, x19, x5
+    ADRP_ADDR x6, _s_classes
+    add x24, x6, x5                 // class_ptr
+
+    // Check __add__
+    mov x0, x21
+    mov x1, x22
+    ADRP_ADDR x2, _str_dunder_add
+    mov x3, #7
+    bl  _rt_streq
+    cbz x0, .Lrcm_sub
+    str w20, [x24, #312]
+    b   .Lrcm_done
+.Lrcm_sub:
+    mov x0, x21
+    mov x1, x22
+    ADRP_ADDR x2, _str_dunder_sub
+    mov x3, #7
+    bl  _rt_streq
+    cbz x0, .Lrcm_mul
+    str w20, [x24, #316]
+    b   .Lrcm_done
+.Lrcm_mul:
+    mov x0, x21
+    mov x1, x22
+    ADRP_ADDR x2, _str_dunder_mul
+    mov x3, #7
+    bl  _rt_streq
+    cbz x0, .Lrcm_neg
+    str w20, [x24, #320]
+    b   .Lrcm_done
+.Lrcm_neg:
+    mov x0, x21
+    mov x1, x22
+    ADRP_ADDR x2, _str_dunder_neg
+    mov x3, #7
+    bl  _rt_streq
+    cbz x0, .Lrcm_init
+    str w20, [x24, #324]
+    b   .Lrcm_done
+.Lrcm_init:
+    mov x0, x21
+    mov x1, x22
+    ADRP_ADDR x2, _str_dunder_init
+    mov x3, #8
+    bl  _rt_streq
+    cbz x0, .Lrcm_done
+    str w20, [x24, #16]             // init_core_id = core_id
+
+    // Collect __init__ param names into [sp+0..63] ptrs and [sp+64..127] lens
+    sub sp, sp, #128
+    ADRP_ADDR x25, _g_tokens
+    ADRP_ADDR x0, _g_tok_count
+    ldr x26, [x0]
+    add x5, x23, #3                 // after `def __init__ (`
+    mov x6, #0                      // pidx = 0
+.Lrcm_plp:
+    cmp x5, x26
+    b.ge .Lrcm_body
+    add x7, x25, x5, lsl #4
+    ldrh w8, [x7, #TOK_OFF_KIND]
+    cmp w8, #TOK_RPAREN
+    b.eq .Lrcm_body
+    cmp w8, #TOK_IDENT
+    b.ne .Lrcm_pnext
+    cmp x6, #8
+    b.ge .Lrcm_pnext
+    ldr x9, [x7, #TOK_OFF_VAL]
+    ldrh w10, [x7, #TOK_OFF_LEN]
+    str x9, [sp, x6, lsl #3]
+    add x11, sp, #64
+    str x10, [x11, x6, lsl #3]
+    add x6, x6, #1
+    // Skip optional `: type`
+    add x12, x5, #1
+    cmp x12, x26
+    b.ge .Lrcm_pnext
+    add x13, x25, x12, lsl #4
+    ldrh w8, [x13, #TOK_OFF_KIND]
+    cmp w8, #TOK_COLON
+    b.ne .Lrcm_pnext
+    add x5, x5, #2
+.Lrcm_pnext:
+    add x5, x5, #1
+    b   .Lrcm_plp
+
+    // Find TOK_INDENT of __init__ body and scan for `self.<field> = <rhs>`
+.Lrcm_body:
+    mov x21, x6                     // nparams
+.Lrcm_find_ind:
+    cmp x5, x26
+    b.ge .Lrcm_init_end
+    add x7, x25, x5, lsl #4
+    ldrh w8, [x7, #TOK_OFF_KIND]
+    add x5, x5, #1
+    cmp w8, #TOK_INDENT
+    b.ne .Lrcm_find_ind
+
+    mov x22, #1                     // depth = 1
+.Lrcm_scan:
+    cmp x5, x26
+    b.ge .Lrcm_init_end
+    add x7, x25, x5, lsl #4
+    ldrh w8, [x7, #TOK_OFF_KIND]
+    cmp w8, #TOK_INDENT
+    b.ne .Lrcm_s_ded
+    add x22, x22, #1
+    add x5, x5, #1
+    b   .Lrcm_scan
+.Lrcm_s_ded:
+    cmp w8, #TOK_DEDENT
+    b.ne .Lrcm_s_self
+    sub x22, x22, #1
+    add x5, x5, #1
+    cbz x22, .Lrcm_init_end
+    b   .Lrcm_scan
+.Lrcm_s_self:
+    // Match pattern: IDENT("self") DOT IDENT(field) ASSIGN <rhs>
+    cmp w8, #TOK_IDENT
+    b.ne .Lrcm_s_next
+    add x9, x5, #4
+    cmp x9, x26
+    b.ge .Lrcm_s_next
+    add x10, x25, x5, lsl #4
+    ldr x0, [x10, #TOK_OFF_VAL]
+    ldrh w1, [x10, #TOK_OFF_LEN]
+    stp x5, xzr, [sp, #-16]!
+    ADRP_ADDR x2, _str_kw_self
+    mov x3, #4
+    bl  _rt_streq
+    ldp x5, xzr, [sp], #16
+    cbz x0, .Lrcm_s_next
+    add x10, x5, #1
+    add x10, x25, x10, lsl #4
+    ldrh w8, [x10, #TOK_OFF_KIND]
+    cmp w8, #TOK_DOT
+    b.ne .Lrcm_s_next
+    add x10, x5, #2
+    add x10, x25, x10, lsl #4
+    ldrh w8, [x10, #TOK_OFF_KIND]
+    cmp w8, #TOK_IDENT
+    b.ne .Lrcm_s_next
+    add x11, x5, #3
+    add x11, x25, x11, lsl #4
+    ldrh w8, [x11, #TOK_OFF_KIND]
+    cmp w8, #TOK_ASSIGN
+    b.ne .Lrcm_s_next
+
+    // Register field!
+    stp x5, xzr, [sp, #-16]!
+    mov x0, x19                     // cid
+    ldr x1, [x10, #TOK_OFF_VAL]     // field ptr
+    ldrh w2, [x10, #TOK_OFF_LEN]    // field len
+    bl  .Lfind_or_add_field         // x0 = fidx
+    mov x12, x0                     // fidx
+    ldp x5, xzr, [sp], #16
+
+    // Infer field_is_flt / field_cls from <rhs> at x5+4
+    add x10, x5, #4
+    add x10, x25, x10, lsl #4
+    ldrh w8, [x10, #TOK_OFF_KIND]
+    cmp w8, #TOK_FLOAT
+    b.ne .Lrcm_rhs_id
+    add x11, x24, #280
+    mov w8, #1
+    strb w8, [x11, x12]
+    b   .Lrcm_s_next
+.Lrcm_rhs_id:
+    cmp w8, #TOK_IDENT
+    b.ne .Lrcm_s_next
+    // Check if <rhs> matches one of __init__'s params 0..x21-1
+    mov x13, #0
+.Lrcm_mp_lp:
+    cmp x13, x21
+    b.ge .Lrcm_rhs_cls
+    stp x5, x10, [sp, #-32]!
+    stp x12, x13, [sp, #16]
+    ldr x0, [x10, #TOK_OFF_VAL]
+    ldrh w1, [x10, #TOK_OFF_LEN]
+    add x14, sp, #32                // param_ptrs base
+    ldr x2, [x14, x13, lsl #3]
+    add x14, sp, #96                // param_lens base
+    ldr x3, [x14, x13, lsl #3]
+    bl  _rt_streq
+    ldp x12, x13, [sp, #16]
+    ldp x5, x10, [sp], #32
+    cbnz x0, .Lrcm_mp_hit
+    add x13, x13, #1
+    b   .Lrcm_mp_lp
+.Lrcm_mp_hit:
+    // Copy float bit from core.param_float_mask & class ID from _s_core_pcls[core_id*8 + x13]
+    mov x14, #CORE_SIZE
+    mul x14, x20, x14
+    ADRP_ADDR x15, _g_cores
+    add x15, x15, x14
+    ldr w8, [x15, #CORE_OFF_PFLT_MSK]
+    lsr w8, w8, w13
+    and w8, w8, #1
+    cbz w8, .Lrcm_mp_cls
+    add x11, x24, #280
+    strb w8, [x11, x12]
+.Lrcm_mp_cls:
+    lsl x14, x20, #3
+    add x14, x14, x13
+    ADRP_ADDR x15, _s_core_pcls
+    ldrsb w8, [x15, x14]
+    cmp w8, #0
+    b.lt .Lrcm_s_next
+    add x11, x24, #296
+    strb w8, [x11, x12]
+    b   .Lrcm_s_next
+.Lrcm_rhs_cls:
+    // Check if <rhs> is a class constructor `ClassName(...)`
+    stp x5, x12, [sp, #-16]!
+    ldr x0, [x10, #TOK_OFF_VAL]
+    ldrh w1, [x10, #TOK_OFF_LEN]
+    bl  .Llookup_class
+    ldp x5, x12, [sp], #16
+    cmp x0, #0
+    b.lt .Lrcm_s_next
+    add x11, x24, #296
+    strb w0, [x11, x12]
+.Lrcm_s_next:
+    add x5, x5, #1
+    b   .Lrcm_scan
+
+.Lrcm_init_end:
+    add sp, sp, #128
+.Lrcm_done:
+    ldp x25, x26, [sp, #64]
+    ldp x23, x24, [sp, #48]
+    ldp x21, x22, [sp, #32]
+    ldp x19, x20, [sp, #16]
+    ldp x29, x30, [sp], #80
+    ret
+
+// ============================================================================
 // Strings & Static Synthesizer State
 // ============================================================================
 RODATA_SEC
@@ -4706,6 +6270,19 @@ _str_bi_bool:       .asciz "bool"
 _str_bi_float:      .asciz "float"
 _str_ty_ptr:        .asciz "ptr"
 _str_ty_fptr:       .asciz "fptr"
+_str_ty_tuple:      .asciz "tuple"
+_str_mod_math:      .asciz "math"
+_str_math_fabs:     .asciz "fabs"
+_str_math_floor:    .asciz "floor"
+_str_kw_self:       .asciz "self"
+_str_dunder_init:   .asciz "__init__"
+_str_dunder_add:    .asciz "__add__"
+_str_dunder_sub:    .asciz "__sub__"
+_str_dunder_mul:    .asciz "__mul__"
+_str_dunder_neg:    .asciz "__neg__"
+_str_err_import:    .asciz "pyfabric: only 'import math' is supported"
+_str_err_attr:      .asciz "pyfabric: unknown attribute or method"
+_str_err_fields:    .asciz "pyfabric: too many class fields (max 16)\n"
 _str_bi_sqrt:       .asciz "sqrt"
 _str_bi_putchar:    .asciz "put_char"
 _str_bi_wbytes:     .asciz "write_bytes"
@@ -4766,3 +6343,19 @@ _s_def_is_global:   .space MAX_GLOBALS
 _s_loop_break:      .space (16 * 4)
 _s_loop_cont:       .space (16 * 4)
 _s_core_tok_idx:    .space (MAX_CORES * 4)
+_s_num_classes:     .space 8
+_s_ps_cur_cls:      .space 8
+_s_last_arr_cls:    .space 8
+_s_last_id_ecls:    .space 8
+_s_last_call_core:  .space 8
+_s_classes:         .space (MAX_CLASSES * CLASS_SIZE)
+_s_core_owner_cls:  .space (MAX_CORES * 4)
+_s_core_ret_cls:    .space (MAX_CORES * 4)
+_s_core_ret_fmask:  .space (MAX_CORES * 4)
+_s_core_pcls:       .space (MAX_CORES * 8)
+_s_core_ret_lcls:   .space (MAX_CORES * 8)
+_s_var_cls:         .space MAX_LOCALS
+_s_var_elem_cls:    .space MAX_LOCALS
+_s_glob_cls:        .space MAX_GLOBALS
+_s_glob_elem_cls:   .space MAX_GLOBALS
+_s_wire_cls:        .space MAX_NODES

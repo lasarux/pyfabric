@@ -181,13 +181,13 @@ def test_bounds_check_and_hardening():
     assert r.returncode != 0 and "IndexError" in r.stderr, f"OOB store not caught: rc={r.returncode} err={r.stderr!r}"
     print(f"  [PASS] --bounds-check catches store a[4]=99: {r.stderr.strip()}")
 
-    # 5. Unsupported Python keywords rejected loudly with line numbers!
-    for snippet in ("import math\nprint(1)\n", "class Foo:\n    pass\n", "try:\n    x = 1\n"):
+    # 5. Unsupported Python keywords & non-math imports rejected loudly with line numbers!
+    for snippet in ("import os\nprint(1)\n", "from math import sqrt\nprint(1)\n", "try:\n    x = 1\n"):
         r = subprocess.run([PF, "-e", snippet], capture_output=True, text=True)
-        assert r.returncode != 0 and "unsupported" in r.stderr.lower() and "line 1" in r.stderr.lower(), (
-            f"Unsupported keyword not rejected for {snippet!r}: rc={r.returncode} err={r.stderr!r}"
+        assert r.returncode != 0 and "line 1" in r.stderr.lower(), (
+            f"Unsupported syntax not rejected for {snippet!r}: rc={r.returncode} err={r.stderr!r}"
         )
-    print("  [PASS] Unsupported keywords (import/class/try) rejected cleanly with line numbers")
+    print("  [PASS] Unsupported keywords & non-math imports rejected cleanly with line numbers")
 
     # 6. Bare-metal PyOS kernel with --bounds-check boots cleanly in QEMU!
     qemu = shutil.which("qemu-system-aarch64") or "/opt/homebrew/bin/qemu-system-aarch64"

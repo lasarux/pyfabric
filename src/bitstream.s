@@ -2354,7 +2354,7 @@ _bitstream_emit:
     // --- OP_MUX_CMP_IMM: CMP in2, #imm12; CSEL Rd, in0, in1, cc ---
 .Ln_mux_cmp_imm:
     cmp w21, #OP_MUX_CMP_IMM
-    b.ne .Ln_done
+    b.ne .Ln_ffloor
     ldrh w0, [x19, #NODE_OFF_IN0]   // true_val
     mov w1, #16
     bl  .Lload_wire
@@ -2389,6 +2389,158 @@ _bitstream_emit:
     mov x0, x19
     mov w1, w22
     bl  .Lstore_dst
+    b   .Ln_done
+
+    // --- OP_FFLOOR (83): math.floor(f64) -> int64 (fmov + frintm + fcvtzs) ---
+.Ln_ffloor:
+    cmp w21, #OP_FFLOOR
+    b.ne .Ln_obj_alloc
+    ldrh w0, [x19, #NODE_OFF_IN0]
+    mov w1, #16
+    bl  .Lload_wire
+    mov w23, w0
+    mov x0, x19
+    bl  .Lget_dst_reg
+    mov w22, w0
+    mov w0, #0
+    movk w0, #0x9E67, lsl #16       // FMOV D0, Rn
+    orr w0, w0, w23, lsl #5
+    bl  .Lemit32
+    mov w0, #0x4000
+    movk w0, #0x1E65, lsl #16       // FRINTM D0, D0 (round toward -inf)
+    bl  .Lemit32
+    mov w0, #0
+    movk w0, #0x9E78, lsl #16       // FCVTZS Rd, D0
+    orr w0, w0, w22
+    bl  .Lemit32
+    mov x0, x19
+    mov w1, w22
+    bl  .Lstore_dst
+    b   .Ln_done
+
+    // --- OP_OBJ_ALLOC (84): fast 5-insn bump allocator _rt_obj_alloc(imm) ---
+.Ln_obj_alloc:
+    cmp w21, #OP_OBJ_ALLOC
+    b.ne .Ln_obj_ld
+    ldr w1, [x19, #NODE_OFF_IMM]    // byte size
+    mov w0, #0
+    bl  .Lemit_mov_imm64
+    ADRP_ADDR x0, _rt_obj_alloc
+    bl  .Lemit_call_rt
+    mov x0, x19
+    bl  .Lget_dst_reg
+    mov w22, w0
+    mov w1, #0
+    bl  .Lemit_mov_reg
+    mov x0, x19
+    mov w1, w22
+    bl  .Lstore_dst
+    b   .Ln_done
+
+    // --- OP_OBJ_LD (85): 1-insn field load LDR Rd, [xobj, #off] ---
+.Ln_obj_ld:
+    cmp w21, #OP_OBJ_LD
+    b.ne .Ln_obj_st
+    ldrh w0, [x19, #NODE_OFF_IN0]
+    mov w1, #16
+    bl  .Lload_wire
+    mov w23, w0                     // obj ptr reg
+    mov x0, x19
+    bl  .Lget_dst_reg
+    mov w22, w0                     // Rd
+    ldr w2, [x19, #NODE_OFF_IMM]    // byte offset (multiple of 8)
+    lsr w2, w2, #3                  // uimm12 = off / 8
+    mov w0, #0
+    movk w0, #0xF940, lsl #16       // LDR Xd, [Xn, #uimm12*8]
+    orr w0, w0, w22
+    orr w0, w0, w23, lsl #5
+    orr w0, w0, w2, lsl #10
+    bl  .Lemit32
+    mov x0, x19
+    mov w1, w22
+    bl  .Lstore_dst
+    b   .Ln_done
+
+    // --- OP_OBJ_ST (86): 1-insn field store STR Rval, [xobj, #off] ---
+.Ln_obj_st:
+    cmp w21, #OP_OBJ_ST
+    b.ne .Ln_ret_multi
+    ldrh w0, [x19, #NODE_OFF_IN0]   // obj ptr
+    mov w1, #16
+    bl  .Lload_wire
+    mov w23, w0
+    ldrh w0, [x19, #NODE_OFF_IN1]   // val
+    mov w1, #17
+    bl  .Lload_wire
+    mov w24, w0
+    ldr w2, [x19, #NODE_OFF_IMM]    // byte offset
+    lsr w2, w2, #3
+    mov w0, #0
+    movk w0, #0xF900, lsl #16       // STR Xt, [Xn, #uimm12*8]
+    orr w0, w0, w24
+    orr w0, w0, w23, lsl #5
+    orr w0, w0, w2, lsl #10
+    bl  .Lemit32
+    b   .Ln_done
+
+    // --- OP_RET_MULTI (87): jump to epilogue preserving return lanes x0..x(n-1) ---
+.Ln_ret_multi:
+    cmp w21, #OP_RET_MULTI
+    b.ne .Ln_ret_lane
+    mov w0, #FIX_LABEL_B26
+    mov w1, w20                     // epilogue_label
+    bl  .Ladd_fixup
+    mov w0, #0
+    movk w0, #0x1400, lsl #16       // B epilogue
+    bl  .Lemit32
+    b   .Ln_done
+
+    // --- OP_RET_LANE (88): capture return register x(aux) after OP_CORE_CALL ---
+.Ln_ret_lane:
+    cmp w21, #OP_RET_LANE
+    b.ne .Ln_br_fcmp
+    mov x0, x19
+    bl  .Lget_dst_reg
+    mov w22, w0
+    ldrb w1, [x19, #NODE_OFF_AUX]   // lane 0..7 -> x0..x7
+    mov w0, w22
+    bl  .Lemit_mov_reg
+    mov x0, x19
+    mov w1, w22
+    bl  .Lstore_dst
+    b   .Ln_done
+
+    // --- OP_BR_FCMP (89): fmov d0/d1; fcmp d0, d1; b.cond label ---
+.Ln_br_fcmp:
+    cmp w21, #OP_BR_FCMP
+    b.ne .Ln_done
+    ldrh w0, [x19, #NODE_OFF_IN0]
+    mov w1, #16
+    bl  .Lload_wire
+    mov w23, w0
+    ldrh w0, [x19, #NODE_OFF_IN1]
+    mov w1, #17
+    bl  .Lload_wire
+    mov w24, w0
+    mov w0, #0
+    movk w0, #0x9E67, lsl #16       // FMOV D0, Rn
+    orr w0, w0, w23, lsl #5
+    bl  .Lemit32
+    mov w0, #1
+    movk w0, #0x9E67, lsl #16       // FMOV D1, Rm
+    orr w0, w0, w24, lsl #5
+    bl  .Lemit32
+    mov w0, #0x2000
+    movk w0, #0x1E61, lsl #16       // FCMP D0, D1
+    bl  .Lemit32
+    mov w0, #FIX_LABEL_CBZ19
+    ldr w1, [x19, #NODE_OFF_IMM]
+    bl  .Ladd_fixup
+    ldrb w2, [x19, #NODE_OFF_AUX]
+    mov w0, #0
+    movk w0, #0x5400, lsl #16       // B.cond #0 (patched)
+    orr w0, w0, w2
+    bl  .Lemit32
 
 .Ln_done:
     ldp x23, x24, [sp, #48]

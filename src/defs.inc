@@ -64,7 +64,9 @@
 .equ TOK_KW_TRUE,       24
 .equ TOK_KW_FALSE,      25
 .equ TOK_KW_GLOBAL,     26
-.equ TOK_KW_UNSUP,      27      // Reserved unsupported Python keyword (import, class, try, ...)
+.equ TOK_KW_UNSUP,      27      // Reserved unsupported Python keyword (from, try, with, ...)
+.equ TOK_KW_CLASS,      28
+.equ TOK_KW_IMPORT,     29
 
 // Single-char & punctuation (40..69)
 .equ TOK_LPAREN,        40
@@ -85,6 +87,7 @@
 .equ TOK_ASSIGN,        55
 .equ TOK_LT,            56
 .equ TOK_GT,            57
+.equ TOK_DOT,           58      // '.' attribute / module access
 
 // Multi-char operators (70..99)
 .equ TOK_FLOORDIV,      70      // //
@@ -237,6 +240,20 @@
 .equ OP_BR_CMP,         80      // if (in0 <aux:CC> in1) goto label[imm] -> CMP; B.cond
 .equ OP_BR_CMP_IMM,     81      // if (in0 <aux:CC> next) goto label[imm] -> CMP #imm12; B.cond
 .equ OP_MUX_CMP_IMM,    82      // (in2 <aux:CC> imm) ? in0 : in1 -> CMP #imm12; CSEL
+
+// Idiomatic Python Math, Static Object/Class & Multi-Return Ops (83..88)
+.equ OP_FFLOOR,         83      // math.floor(in0: f64) -> int64 (frintm + fcvtzs)
+.equ OP_OBJ_ALLOC,      84      // imm = aligned byte size -> obj ptr (fast BRAM bump alloc)
+.equ OP_OBJ_LD,         85      // in0 = obj ptr, imm = byte offset -> val (1-insn LDR)
+.equ OP_OBJ_ST,         86      // in0 = obj ptr, in1 = val, imm = byte offset (1-insn STR)
+.equ OP_RET_MULTI,      87      // aux = nret (lanes 0..nret-1 already in x0..x(nret-1)) -> B epi
+.equ OP_RET_LANE,       88      // aux = lane (0..7) -> mov Rd, x(lane) right after CORE_CALL
+.equ OP_BR_FCMP,        89      // if (f64 in0 <aux:CC> in1) goto label[imm] -> FCMP; B.cond
+
+// Static Class Metadata Table Limits
+.equ MAX_CLASSES,       32
+.equ MAX_FIELDS,        16
+.equ CLASS_SIZE,        512
 
 // Bare-Metal Physical RAM Layout (QEMU aarch64 virt: RAM at 0x40000000..0x48000000)
 .equ BM_GLOBALS_ADDR,   0x41000000  // 128 x 8B globals

@@ -243,6 +243,24 @@ _rt_bram_alloc:
     bl  _rt_die
 
 // ----------------------------------------------------------------------------
+// _rt_obj_alloc(x0 = aligned byte size) -> x0 = ptr (5-insn fast bump alloc!)
+// ----------------------------------------------------------------------------
+.globl _rt_obj_alloc
+_rt_obj_alloc:
+    ADRP_ADDR x1, _g_bram_cur
+    ldr x2, [x1]
+    add x3, x2, x0
+    ADRP_ADDR x4, _g_bram_base
+    ldr x4, [x4]
+    mov x5, #BRAM_ARENA_SIZE
+    add x4, x4, x5
+    cmp x3, x4
+    b.hi .Lbram_oom
+    str x3, [x1]
+    mov x0, x2
+    ret
+
+// ----------------------------------------------------------------------------
 // Basic Output Pins
 // ----------------------------------------------------------------------------
 .globl _rt_print_str

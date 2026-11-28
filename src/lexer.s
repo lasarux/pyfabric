@@ -673,8 +673,13 @@ _lex_source:
     b   .Lop_adv2
 .Lop_semi:
     cmp w2, #';'
-    b.ne .Lop_unknown
+    b.ne .Lop_dot
     mov x4, #TOK_NEWLINE
+    b   .Lop_adv1
+.Lop_dot:
+    cmp w2, #'.'
+    b.ne .Lop_unknown
+    mov x4, #TOK_DOT
     b   .Lop_adv1
 
 .Lop_unknown:
@@ -844,9 +849,9 @@ _kw_table:
     .quad _kw_True,     4, TOK_KW_TRUE
     .quad _kw_False,    5, TOK_KW_FALSE
     .quad _kw_global,   6, TOK_KW_GLOBAL
-    .quad _kw_import,   6, TOK_KW_UNSUP
+    .quad _kw_import,   6, TOK_KW_IMPORT
     .quad _kw_from,     4, TOK_KW_UNSUP
-    .quad _kw_class,    5, TOK_KW_UNSUP
+    .quad _kw_class,    5, TOK_KW_CLASS
     .quad _kw_try,      3, TOK_KW_UNSUP
     .quad _kw_except,   6, TOK_KW_UNSUP
     .quad _kw_with,     4, TOK_KW_UNSUP

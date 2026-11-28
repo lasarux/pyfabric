@@ -788,6 +788,13 @@ _opn_79: .asciz "CMP_IMM"
 _opn_80: .asciz "BR_CMP"
 _opn_81: .asciz "BR_CMP_IMM"
 _opn_82: .asciz "MUX_CMP_I"
+_opn_83: .asciz "FP_FLOOR"
+_opn_84: .asciz "OBJ_ALLOC"
+_opn_85: .asciz "OBJ_LD"
+_opn_86: .asciz "OBJ_ST"
+_opn_87: .asciz "RET_MULTI"
+_opn_88: .asciz "RET_LANE"
+_opn_89: .asciz "BR_FCMP"
 
 DATA_SEC
 .align 3
@@ -802,7 +809,8 @@ _op_names:
     .quad _opn_56, _opn_57, _opn_58, _opn_59, _opn_60, _opn_61, _opn_62, _opn_63
     .quad _opn_64, _opn_65, _opn_66, _opn_67, _opn_68, _opn_69, _opn_70, _opn_71
     .quad _opn_72, _opn_73, _opn_74, _opn_75, _opn_76, _opn_77, _opn_78, _opn_79
-    .quad _opn_80, _opn_81, _opn_82
+    .quad _opn_80, _opn_81, _opn_82, _opn_83, _opn_84, _opn_85, _opn_86, _opn_87
+    .quad _opn_88, _opn_89
 
 BSS_SEC
 .align 3

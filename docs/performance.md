@@ -80,6 +80,18 @@ Measured via [bench/benchmark_sudoku_dlx_vs_c.py](file:///Users/lasarux/ai/proje
 - **PyFabric**: **15.15 ms** (`737 µs` compile, down from `17.07 ms`) — **1.18× faster than `clang -O0`** (`17.85 ms`), `2.55×` of `clang -O3` (`5.93 ms`), **`25.3×` faster than CPython 3.15** (`383.82 ms`), and **`~23×` faster end-to-end than `clang -O3`**.
 - **Bare-metal EL1 PyOS (`examples/pyos.bin`)**: Boots cleanly under `qemu-system-aarch64` in EL1 and runs its bare-metal Prime Sieve (`N = 100,000`) in **2,026 µs** (down from `2,181 µs`).
 
+### 320×200 3D Raytracer Matrix: Idiomatic OOP `Vec3` vs. Flat `f64`+FMA vs. Fixed-Point Q12
+Measured via [bench/benchmark_raytracer_vs_c.py](file:///Users/lasarux/ai/projects/python/bench/benchmark_raytracer_vs_c.py) (2 warmup + 9 interleaved median runs, pure compute without file I/O):
+
+| Implementation (Same 320×200 Scene) | **PyFabric** | **C `-O3`** | **CPython 3.15** | **PF vs. C `-O3`** | **PF vs. CPython** |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **1. Idiomatic OOP `Vec3` (`f64` + `math.sqrt` + multi-return)** | **16.06 ms** *(229 µs comp)* | — | 321.3 ms | *(vs C f64 `9.90×`)* | **20.0× faster** |
+| **2. Flat `f64` + FMA** | **9.28 ms** *(232 µs comp)* | **1.62 ms** *(214 ms comp)* | 184.7 ms | **5.72×** | **19.9× faster** |
+| **3. Fixed-Point Q12 (int)** | **14.58 ms** *(236 µs comp)* | **5.34 ms** *(76 ms comp)* | 324.1 ms | **2.73×** | **22.2× faster** |
+
+- **Why `f64` beats Q12 on every engine**: Hardware `fsqrt` + `fmadd`/`fmsub` + `frintm` outperforms multi-iteration integer `isqrt` + shifts by **1.57× on PyFabric**, **3.30× on C `-O3`**, and **1.75× on CPython**.
+- **Why PyFabric `f64` is 5.72× slower than C `-O3`**: PyFabric currently stores `f64` wires bit-unified in general-purpose registers (`x9`–`x28`) and transfers via `fmov d0, xn` / `fmov xd, d0` around each FP op; keeping `f64` natively in `d8`–`d31` would close most of this gap. End-to-end (compile + render), PyFabric still finishes in **9.51 ms vs. C `-O3`'s 215.7 ms** (**22.7× faster**).
+
 ### Binary & Code Size Comparison
 
 | Artifact / Toolchain | Total Size | Executable Code (`__TEXT` / JIT) |
@@ -88,8 +100,8 @@ Measured via [bench/benchmark_sudoku_dlx_vs_c.py](file:///Users/lasarux/ai/proje
 | **PyOS bare-metal kernel (`examples/pyos.bin`)** | **7.1 KB** | **7.1 KB** *(boots EL1 in QEMU)* |
 | **C DLX binary (`clang -O2` / `-Os`)** | 34,368 B *(33.6 KB)* | 16,384 B |
 | **C / C++ DLX binary (`clang -O3` / `clang++ -O3`)** | 50,752 B / 50,824 B | 32,768 B |
-| **PyFabric compiler CLI (unstripped / stripped)** | **182 KB / 84 KB** | **~52 KB** |
-| **Embeddable `libpyfabric.dylib` (unstripped / stripped)** | **179 KB / 87 KB** | **~52 KB** |
+| **PyFabric compiler CLI (unstripped / stripped)** | **206 KB / 100 KB** | **~64 KB** |
+| **Embeddable `libpyfabric.dylib` (unstripped / stripped)** | **203 KB / 103 KB** | **~64 KB** |
 | **CPython 3.15 (`libpython` alone, excl. stdlib)** | 5.6 MB *(~68× stripped PF)* | — |
 | **Apple Clang 21 (`clang` binary alone)** | 118.8 MB *(~1,450× stripped PF)* | — |
 
